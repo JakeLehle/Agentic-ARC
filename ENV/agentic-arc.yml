@@ -1,0 +1,45 @@
+# Agentic ARC runtime: a GPU build of Ollama that is new enough for current
+# models, and the Node that Kilo and its MCP servers need. Kept in its own
+# environment so a larger env (PyTorch, nvidia channel, ...) can't pull Ollama
+# back to an old version or swap in a CPU-only build.
+#
+# Create it on a GPU node, so conda can see the driver:
+#
+#   conda env create -f ~/Agentic-ARC/environment.yml
+#   conda activate agentic-arc
+#   npm install -g @kilocode/cli          # optional — the Kilo CLI, into this env
+#
+# On a login node (no GPU) prefix the create with:  CONDA_OVERRIDE_CUDA=12.9
+#
+# Then in config.yaml:
+#
+#   ollama_bin: <env path>/bin/ollama     # `conda env list` shows the env path
+#   conda_env:  agentic-arc               # if the kilo CLI lives here too
+#
+# Check after restarting: the start script's "server:" line reads 0.32.12 or
+# newer, and `ollama ps` shows 100% GPU.
+
+name: agentic-arc
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  # Ollama, CUDA 12.9 build. Both parts of the pin matter:
+  #   - the build: conda-forge's default pick is the CPU-only build, and its
+  #     CUDA 13 builds don't include kernels for the V100 (compute 7.0)
+  #   - the version: 0.32.12 is the first that runs Qwen3.8
+  - conda-forge::ollama[version='>=0.32.12',build='cuda_129*']
+
+  # CUDA 12.9 runtime libraries for Ollama's GPU runner. The recipe does not
+  # declare cuBLAS as a runtime dependency, so it is listed here; cuda-version
+  # keeps every CUDA library on 12.9 rather than drifting to 13.
+  - conda-forge::cuda-version=12.9
+  - conda-forge::libcublas
+
+  # Kilo and most MCP servers need Node 18+; Arc's /usr/bin/node is v10, whose
+  # npx doesn't even understand -y.
+  - conda-forge::nodejs[version='>=20']
+
+  # SCRIPTS/install_ollama.sh unpacks .tar.zst releases, if you use that route.
+  - conda-forge::zstd
+

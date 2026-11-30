@@ -84,9 +84,17 @@ aa_load_config() {
         return 1
     fi
 
-    local line key val item current=''
+    # Lines the parser could not use, as "<line number>: <text>", and how many
+    # keys it did read. aa_init reports both, so a mangled file fails loudly
+    # instead of silently falling back to defaults.
+    AA_CONFIG_IGNORED=()
+    AA_CONFIG_KEYS=0
+
+    local line key val item current='' n=0
     while IFS= read -r line || [[ -n "${line}" ]]; do
+        n=$((n + 1))
         line="${line%$'\r'}"                                 # tolerate CRLF
+        [[ ${n} -eq 1 ]] && line="${line#$'\xEF\xBB\xBF'}"     # tolerate a UTF-8 BOM
         [[ "${line}" =~ ^[[:space:]]*# ]] && continue        # whole-line comment
         [[ "${line}" =~ ^(.*[^[:space:]])[[:space:]]+#.*$ ]] \
             && line="${BASH_REMATCH[1]}"                     # trailing comment
@@ -94,7 +102,10 @@ aa_load_config() {
 
         if [[ "${line}" =~ ^[[:space:]]+-[[:space:]]*(.*)$ ]]; then
             # list item, belongs to the most recent bare key
-            [[ -z "${current}" ]] && continue
+            if [[ -z "${current}" ]]; then
+                AA_CONFIG_IGNORED+=("${n}: ${line}  (list item with no key above it)")
+                continue
+            fi
             item="$(aa__clean "${BASH_REMATCH[1]}")"
             [[ -z "${item}" ]] && continue
             local -n _arr="CFG_${current}_LIST"
@@ -103,6 +114,7 @@ aa_load_config() {
         elif [[ "${line}" =~ ^([A-Za-z_][A-Za-z0-9_]*):[[:space:]]*(.*)$ ]]; then
             key="${BASH_REMATCH[1]}"
             val="$(aa__clean "${BASH_REMATCH[2]}")"
+            AA_CONFIG_KEYS=$((AA_CONFIG_KEYS + 1))
             if [[ -z "${val}" ]]; then
                 current="${key^^}"                           # a list follows
                 unset "CFG_${current}_LIST" 2>/dev/null || true
@@ -111,6 +123,10 @@ aa_load_config() {
                 declare -g "CFG_${key^^}=${val}"
                 current=''
             fi
+        else
+            # Usually an indented key (keys must start at column 1), or a
+            # character that only looks like a space or colon.
+            AA_CONFIG_IGNORED+=("${n}: ${line}")
         fi
     done < "${file}"
 }
@@ -177,6 +193,39 @@ aa_init() {
     fi
     aa_load_config "${cfg}" || return 1
     AA_CONFIG_FILE="${cfg}"
+
+    if [[ ${AA_CONFIG_KEYS} -eq 0 ]]; then
+        bad "no settings could be read from ${cfg}"
+        bad "keys must start at the beginning of a line, as  key: value"
+        aa__report_ignored
+        return 1
+    fi
+    if [[ ${#AA_CONFIG_IGNORED[@]} -gt 0 ]]; then
+        warn "${#AA_CONFIG_IGNORED[@]} line(s) in ${cfg} were not understood and are ignored:"
+        aa__report_ignored
+    fi
     return 0
 }
+
+# Print ignored config lines with invisible characters made visible (tabs,
+# non-breaking spaces and the like show up as escapes, e.g. $'\302\240').
+aa__report_ignored() {
+    local entry num text shown=0
+    local LC_ALL=C                          # so [:print:] means printable ASCII
+    for entry in "${AA_CONFIG_IGNORED[@]}"; do
+        num="${entry%%: *}"
+        text="${entry#*: }"
+        if [[ "${text}" == *[![:print:]]* ]]; then
+            printf '      line %s: %s   <- contains invisible characters\n' "${num}" "$(printf '%q' "${text}")"
+        else
+            printf '      line %s: "%s"\n' "${num}" "${text}"
+        fi
+        shown=$((shown + 1))
+        if [[ ${shown} -ge 8 && ${#AA_CONFIG_IGNORED[@]} -gt 8 ]]; then
+            printf '      ... and %d more\n' "$(( ${#AA_CONFIG_IGNORED[@]} - shown ))"
+            break
+        fi
+    done
+}
+
 

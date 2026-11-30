@@ -34,15 +34,72 @@ vsix_dir: $HOME/vsix
 
 
 # -----------------------------------------------------------------------------
-# Model
+# Kilo
 # -----------------------------------------------------------------------------
 
-# Loaded at session start and used by the agent extension. Override on the
-# command line: start_ai_session.sh qwen2.5-coder:32b
+# Conda environment the session runs in — create it from environment.yml. It
+# provides Ollama (CUDA 12.9 build), Node 18+ (MCP servers need it; Arc's
+# /usr/bin/node is v10) and, once npm-installed, the kilo CLI. The script
+# activates it before launching anything, so Ollama, VS Code, kilo remote and
+# the MCP servers they spawn all come from it. Leave empty to use PATH as is.
+conda_env: agentic-arc
+
+# Where conda is installed. Auto-detected when commented out; uncomment and set
+# it if the script reports "cannot find conda" (common when run from desktop
+# autostart, which does not read ~/.bashrc). Find it with: conda info --base
+# conda_base: $HOME/miniconda3
+
+# Run "kilo remote" in a screen session, so the Kilo phone app can start
+# sessions on this node. It must keep running; the script handles that.
+kilo_remote: true
+
+# Directory kilo remote is launched from. Sessions started from the phone must
+# be in a child folder of it, so point it at the folder holding your projects.
+kilo_remote_dir: /work/$USER
+
+# screen session name for kilo remote. Attach with: screen -r <name>
+kilo_screen_session: kilo
+
+# When the script runs from desktop autostart (--install-autostart), also open
+# VS Code. Harmless when launching from a phone; handy when at a desk.
+autostart_vscode: true
+
+
+# -----------------------------------------------------------------------------
+# Models
+# -----------------------------------------------------------------------------
+# Two tiers, sized for gpu2v100 (2 x 32 GB): a strong workhorse on one card and
+# a fast helper on the other, both resident so Kilo never waits for a swap.
+# Kilo decides which model does what — see examples/kilo.jsonc.
+
+# Context-length variants, one per line: <variant> <base model> <context>.
+# The script creates any that are missing (sharing the base model's weights),
+# so each model gets its own context length. Pull the base models first:
+#   ollama pull qwen3.8:27b
+# VRAM, weights + f16 KV cache at the given context (V100 = 32 GB per card):
+#   qwen3.8:27b         18 GB + 64 KiB/token -> 128K ~ 26 GB, 256K ~ 34 GB
+#   qwen3-coder:30b     19 GB + 96 KiB/token ->  64K ~ 25 GB, 128K ~ 31 GB
+#   qwen3-coder-next    51 GB + 24 KiB/token -> 256K ~ 57 GB (both cards)
+# Qwen3.8 and Qwen3-Coder-Next are cheap at long context because only one
+# layer in four keeps a KV cache; the rest use fixed-size linear attention.
+model_variants:
+  - qwen3.8-128k qwen3.8:27b 131072
+  - qwen3-coder-64k qwen3-coder:latest 65536
+  - qwen3-coder-next-256k qwen3-coder-next:latest 262144
+
+# Loaded at session start, in order, so the first request doesn't pay a cold
+# start. On a 2-GPU node Ollama puts each model on its own card. On gpu1v100
+# list only the workhorse — two models will not both fit on one card, and
+# Kilo calls to the helper would keep evicting it.
+# Override on the command line: start_ai_session.sh qwen3-coder-next-256k
+preload_models:
+  - qwen3.8-128k
+  - qwen3-coder-64k
+
+# Fallback when preload_models is empty.
 default_model: qwen3-coder:latest
 
-# Load the model at startup so the first real request doesn't pay the ~9s
-# cold start.
+# Set false to skip preloading entirely.
 preload_model: true
 
 
@@ -52,6 +109,16 @@ preload_model: true
 
 # Environment module providing Ollama. Check with: module avail ollama
 ollama_module: ollama
+
+# Which Ollama to run. Unset: the one in conda_env if it has one, otherwise the
+# module above. Arc's module is 0.15.6; Qwen3.8 needs 0.32.12 or newer, which
+# the agentic-arc env provides. Set this only to force a specific binary, e.g.
+# one from SCRIPTS/install_ollama.sh or another env:
+# ollama_bin: /work/$USER/.conda/envs/agentic-arc/bin/ollama
+
+# Where models are stored when using ollama_bin (the module sets this itself).
+# The default is the module's location, so existing models are reused.
+ollama_models_dir: /work/$USER/ollama/models
 
 ollama_host: 127.0.0.1
 ollama_port: 11434
@@ -70,12 +137,11 @@ startup_timeout: 30
 # ollama_env_keep_alive becomes OLLAMA_KEEP_ALIVE. Add a new line here and the
 # scripts pick it up with no code change.
 
-# CONTEXT LENGTH — the setting most likely to cause confusion if left alone.
-# Ollama's "vram-based default" sums all visible GPU memory and picks a context
-# accordingly: on a 2x32GB node it chose 262144. A 256K KV cache alongside
-# ~18GB of weights will crowd or exceed VRAM, and the symptom looks like a
-# broken model rather than a bad default. 32768 is plenty for coding work.
-ollama_env_context_length: 32768
+# CONTEXT LENGTH — the fallback for any model without a variant above.
+# Never leave it unset: Ollama's "vram-based default" sums all visible GPU
+# memory and picked 262144 on a 2x32GB node, which crowds out the weights and
+# looks like a broken model rather than a bad default.
+ollama_env_context_length: 65536
 
 # KEEP ALIVE — seconds to hold the model in VRAM after the last request.
 # -1 means indefinitely, which removes the reload cost during idle gaps.
@@ -88,8 +154,14 @@ ollama_env_keep_alive: -1
 # gets its own KV cache.
 ollama_env_num_parallel: 1
 
-# FLASH ATTENTION — reduces KV cache memory. Supported on V100 (compute 7.0).
+# FLASH ATTENTION — reduces KV cache memory. Check the server log
+# (screen -r ollama) that it is actually enabled on the V100s.
 ollama_env_flash_attention: 1
+
+# KV CACHE PRECISION — q8_0 halves KV cache memory with little quality loss,
+# which is what lets qwen3.8 reach its full 256K on a single 32 GB card.
+# Requires flash attention to be active; without it this is silently ignored.
+# ollama_env_kv_cache_type: q8_0
 
 # Further examples, commented out:
 # ollama_env_sched_spread: 1        # spread layers across all GPUs
@@ -110,13 +182,14 @@ launch_vscode: true
 vscode_url: https://update.code.visualstudio.com/latest/linux-x64/stable
 
 # Extensions installed by setup_vscode_arc.sh.
-#   saoudrizwan.claude-dev   Cline — agentic file/terminal/git tool calling
-#   rooveterinaryinc.roo-cline   Roo Code — Cline fork, custom modes
-#   kilocode.kilo-code      Kilo Code — further fork, MCP marketplace
+#   kilocode.kilo-code       Kilo Code — agents, MCP, remote control from the
+#                            Kilo phone app. What this repo is built around.
+#   saoudrizwan.claude-dev   Cline — simpler alternative, no phone control
 # Pick one agent; installing several means several sets of settings to keep
 # straight and, if they all index, redundant work.
 extensions:
-  - saoudrizwan.claude-dev
+  - kilocode.kilo-code
   - ms-python.python
   - ms-toolsai.jupyter
+
 
