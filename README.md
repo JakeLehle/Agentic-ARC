@@ -1,425 +1,569 @@
-# Agentic ARC
-
-Run a large language model on a UTSA Arc GPU node and use it from VS Code as an agentic
-coding assistant — editing files, running commands, and working on your code with the
-model and the code on the same machine.
-
-Everything runs inside your own SLURM allocation. No data leaves the cluster, no API keys,
-no per-token cost.
-
-> Written for Arc, UTSA's HPC cluster. Should adapt to any SLURM cluster running Open
-> OnDemand with an Ollama module.
-
----
-
-## What you end up with
-
-- VS Code running on a GPU compute node, with your code on the cluster filesystem
-- A code-specialized LLM served locally on that node's GPUs
-- An agentic extension (Cline, Roo Code, or Kilo Code) that can read your files, write
-  changes, and run terminal commands
-- One command to start a session, and one file to configure everything
-
----
-
-## Before you start
-
-- An Arc account with access to a GPU partition
-- A few GB of free space in your `/work` directory for model weights
-- Roughly 30 minutes for first-time setup
-
-No admin privileges or software install requests are needed. Everything goes in your home
-directory.
-
----
-
-## Why not VS Code Remote-SSH?
-
-The obvious approach — run VS Code on your laptop, connect over SSH to a compute node —
-**does not work on Arc**, and it is worth knowing why before you spend an evening on it.
-
-Compute nodes are not reachable from outside the cluster. Their hostnames do not resolve
-in public DNS, and inbound SSH is filtered. This is intentional cluster architecture, not
-a configuration gap.
-
-Jumping through a login node (`ProxyJump`) does work from a POSIX SSH client, but VS Code
-cannot use it:
-
-- Windows OpenSSH mishandles `ProxyCommand` (it runs through `cmd.exe`) and has never
-  supported connection multiplexing, so every channel triggers its own Duo prompt
-- VS Code's Remote-SSH always invokes the Windows SSH client, and `remote.SSH.path` takes
-  an executable path only — you cannot point it at WSL's SSH
-- Remote-SSH cannot be installed into a WSL window either; it is pinned local-side
-
-**This approach avoids the problem entirely:** VS Code runs *on* the node, so there is no
-connection to establish.
-
-Terminal-only SSH into a node you hold works fine from WSL, Linux, or macOS using
-`ProxyJump` through a login node. It just cannot be handed to VS Code.
-
----
-
-## Install
-
-Clone into your home directory — it is shared storage on Arc, so one copy works from
-every node:
-
-```bash
-cd ~
-git clone <this-repo-url> Agentic-ARC
-cd Agentic-ARC
-chmod +x SCRIPTS/*.sh
-```
-
-Then set your project directory in `config.yaml`:
-
-```yaml
-project_root: /work/$USER/my-project
-```
-
-`$USER`, `$HOME` and a leading `~/` are expanded, so the default `/work/$USER` works
-without editing if your code lives at the top of your work directory.
-
----
-
-## Setup
-
-### 1. Start a virtual desktop on a GPU node
-
-Go to `portal.arc.utsa.edu` → **Interactive Apps** → **Arc Virtual Desktop**.
-
-Two fields:
-
-| Field | What to enter |
-|---|---|
-| Number of hours | Up to 72. Start with 1 for testing, 4–8 for real work. |
-| Partition | `gpu2v100` is a good default (2 × 32 GB V100S) |
-
-**How GPU count is chosen.** The portal exposes no GPU field — the count comes from SLURM
-partition defaults, and the partition name tells you what you get:
-
-| Partition | GPUs | VRAM | Cores |
-|---|---|---|---|
-| `gpu1v100` | 1 × V100 | 32 GB | 40 |
-| `gpu2v100` | 2 × V100S | 64 GB total | 40 |
-| `gpu4v100` | 4 × V100 | 128 GB total | 40 |
-| `gpu1a100` | 1 × A100 | — | 16 |
-
-Pick the partition that fits your model. GPU nodes are in demand, so don't request four
-cards for an 18 GB model.
-
-Launch, wait for the session to start, click through to the desktop, open a terminal.
-
-Sanity check:
-
-```bash
-nvidia-smi                      # should list your GPUs
-echo $CUDA_VISIBLE_DEVICES      # e.g. 0,1
-```
-
-### 2. Install VS Code — once
-
-```bash
-~/Agentic-ARC/SCRIPTS/setup_vscode_arc.sh
-```
-
-Tests network reachability, downloads the Linux build of VS Code into your home
-directory, extracts it, and installs the extensions listed in `config.yaml`.
-
-Idempotent — re-run any time. `--check` reports state without changing anything:
-
-```bash
-~/Agentic-ARC/SCRIPTS/setup_vscode_arc.sh --check
-```
-
-Extensions persist across sessions, since `~/.vscode/extensions` is in your home
-directory.
-
-**If the marketplace is unreachable** from your node, download the `.vsix` for each
-extension from the marketplace website on any machine with a browser, copy them into the
-directory named by `vsix_dir` in `config.yaml`, and re-run. (On Arc's GPU nodes the
-marketplace is reachable, so this is a fallback.)
-
-### 3. Start a session — every time
-
-```bash
-~/Agentic-ARC/SCRIPTS/start_ai_session.sh
-```
-
-This:
-
-- prints your node, job ID, partition, **walltime remaining**, and per-GPU memory
-- starts Ollama in a `screen` session with the environment from `config.yaml`
-- waits for it to come up and verifies your models are visible
-- preloads the model so your first request isn't slow
-- launches VS Code on your project root
-
-Options:
-
-```bash
-start_ai_session.sh --status             # report, change nothing
-start_ai_session.sh --no-code            # Ollama only
-start_ai_session.sh qwen2.5-coder:32b    # a different model
-```
-
-### 4. Point the extension at the model
-
-In the extension's settings:
-
-| Setting | Value |
-|---|---|
-| API Provider | `Ollama` |
-| Base URL | `http://127.0.0.1:11434` |
-| Model | whatever `default_model` is set to |
-
-Use the IPv4 literal `127.0.0.1`, not `localhost` — Node resolves `localhost` to IPv6
-`::1` first while Ollama binds IPv4 only, which surfaces as an opaque `ECONNREFUSED`.
-
-**Smoke test:** ask the agent to run `hostname`. It should return your compute node's
-name, confirming its terminal tool calling executes on the node.
-
-**Before opening a real project,** exclude large data directories from the extension's
-indexing. Pointing a codebase indexer at multi-gigabyte data files on shared storage will
-hang it.
-
----
-
-## Configuration
-
-Everything lives in `config.yaml` at the repo root. Both scripts read it, so there are no
-settings duplicated in code.
-
-The format is a deliberately flat subset of YAML:
-
-```yaml
-key: value          # a scalar
-
-key:                # a list
-  - item
-  - item
-```
-
-It is not a full YAML parser — no nested maps, no multi-line strings, no anchors. Flat is
-the point: the parser is about forty lines of bash with zero dependencies, and it fails in
-obvious ways rather than subtle ones.
-
-### Adding Ollama settings
-
-Any key beginning `ollama_env_` is exported as `OLLAMA_<rest of the name, uppercased>`.
-Add a line and the scripts pick it up with no code change:
-
-```yaml
-ollama_env_sched_spread: 1      # becomes OLLAMA_SCHED_SPREAD=1
-```
-
-A variable already set in your environment wins over the config, so one-off overrides
-work:
-
-```bash
-OLLAMA_KEEP_ALIVE=5m ~/Agentic-ARC/SCRIPTS/start_ai_session.sh
-```
-
-### Config file discovery
-
-Scripts look in order: `$AGENTIC_ARC_CONFIG`, then `config.yaml` beside the repo root
-(relative to the script, so it works wherever you cloned it), then
-`~/Agentic-ARC/config.yaml`.
-
----
-
-## Models
-
-Ollama's module sets `OLLAMA_MODELS` to a path under your `/work` directory. Because
-`/work` is shared storage, **a model pulled once is available from every node**.
-
-```bash
-module load ollama
-echo $OLLAMA_MODELS
-ollama list
-```
-
-To pull a model (needs a running server — `start_ai_session.sh --no-code` will do):
-
-```bash
-ollama pull qwen3-coder:latest
-```
-
-### Choosing one
-
-| Model | Size | Fits on |
-|---|---|---|
-| `qwen2.5-coder:7b` | ~4.5 GB | anything |
-| `qwen2.5-coder:14b` | ~9 GB | one 32 GB card, comfortably |
-| `qwen3-coder:latest` | ~18 GB | one 32 GB card — good default |
-| `qwen2.5-coder:32b` | ~19 GB | one 32 GB card |
-| `nomic-embed-text` | ~274 MB | embeddings, not chat |
-
-Leave headroom beyond the weights for the KV cache. A model at 80% of a card's VRAM will
-run but with little context left.
-
-Agentic extensions lean hard on tool calling, so prefer models known to support it well.
-If an agent starts producing malformed tool calls, trying a different model is often
-faster than debugging prompts.
-
-Note that V100s are Volta (compute capability 7.0) with **no bf16 support** —
-quantizations assuming Ampere or newer may underperform.
-
----
-
-## Two settings worth understanding
-
-The scripts handle both, but these are the ones that cause confusion when they are wrong.
-
-### Context length
-
-On a multi-GPU node, Ollama sums the visible VRAM and picks an enormous default context:
-
-```
-msg="vram-based default context" total_vram="64.0 GiB" default_num_ctx=262144
-```
-
-A 256K KV cache alongside your weights will crowd or exceed VRAM, and the symptom looks
-like a broken model rather than a bad default. `config.yaml` sets 32768.
-
-### Keep-alive
-
-By default Ollama unloads an idle model after five minutes, so the next request pays a
-~9 second reload. `config.yaml` sets `-1` to hold it resident.
-
-That removes reload latency. It does **not** help with the idle-GPU policy below, which
-measures utilization rather than memory.
-
----
-
-## Working with the idle-GPU policy
-
-**Arc terminates GPU jobs after 2 hours of GPU inactivity, measured by utilization.**
-Maximum job runtime is 72 hours, but the idle policy is what you will actually hit.
-
-A model sitting loaded in VRAM produces no utilization between requests. Reading code,
-writing a function, or stepping away for lunch all look idle to the scheduler.
-
-Please don't generate synthetic GPU load to keep an allocation alive. GPU nodes are a
-scarce shared resource, the policy exists because of real demand, and it would show in
-utilization logs.
-
-Work with it instead:
-
-- Treat a session as a **focused burst** — a couple of hours of active work, not an
-  editor left open all day
-- Request realistic walltime; a 72-hour request you abandon after an hour helps nobody
-- Make resumption cheap, so losing a session costs minutes (next section)
-- For long non-interactive runs, use `sbatch` — batch jobs generate continuous load and
-  the idle policy never fires
-
----
-
-## Making sessions resumable
-
-Since any session can end, the goal is that picking up again costs minutes rather than
-re-explaining your whole project.
-
-Keep working state in plain markdown **in your repo**, on the cluster filesystem, and
-commit it. No servers, nothing to break, and it survives landing on a different node.
-
-```
-your-project/
-├── .clinerules              # project rules, auto-injected into every conversation
-└── memory-bank/
-    ├── activeContext.md     # what you're working on right now, and why
-    ├── progress.md          # append-only log of what changed
-    ├── systemPatterns.md    # architectural decisions and their reasons
-    └── decisions.md         # settled questions, so they aren't relitigated
-```
-
-A `.clinerules` worth copying:
-
-```markdown
-# Project: <name>
-
-## Current state
-<architecture in three or four sentences>
-
-## Conventions
-- <style and structural rules>
-- Surgical edits only — no full-file rewrites unless asked
-
-## Don't read
-data/raw/, outputs/, logs/
-```
-
-Two habits make this work:
-
-1. **End each session** by asking the agent to append what changed to `progress.md`.
-   Thirty seconds, and it's what makes tomorrow's session start informed.
-2. **Commit before your walltime expires.** Every time.
-
-For retrieving knowledge *across* many projects, a vector store with local embeddings
-(`nomic-embed-text` runs on the node) is the right tool — but get the markdown layer
-working first. It solves most of the problem with none of the operational cost.
-
----
-
-## Troubleshooting
-
-| Symptom | Cause | Fix |
-|---|---|---|
-| `ollama list` → `could not connect` | Server not running | `start_ai_session.sh --no-code` |
-| Server starts, `{"models":[]}` | `module load ollama` not run **inside** the screen session | Screen starts a fresh shell and inherits nothing. Use the script, which handles it. |
-| Extension: `ECONNREFUSED` | Base URL uses `localhost` | Use `http://127.0.0.1:11434` |
-| Model loads but is very slow | CPU offload — model too big for VRAM | `ollama ps` shows the CPU/GPU split. Smaller model, or bigger partition. |
-| Session dies after ~2 hours | Idle-GPU policy | Expected. See above. |
-| `nvidia-smi` finds nothing | Non-GPU partition | Relaunch on a `gpu*` partition |
-| `project_root does not exist` | `config.yaml` points somewhere real | Fix `project_root` |
-| Job rejected for CPU count | Core counts halved when hyperthreading was disabled | Check with `scontrol show partition <name>` |
-| Agent indexing hangs | Pointed at large data files | Exclude data directories from indexing |
-
-### Useful commands
-
-```bash
-squeue -u $USER                             # your jobs
-squeue -h -j $SLURM_JOB_ID -o %L            # walltime remaining
-sinfo -p gpu2v100 -o "%n %t %G"             # what's free on a partition
-sacctmgr show assoc user=$USER format=partition,account   # partitions you can use
-screen -r ollama                            # attach to the server log
-ollama ps                                   # what's loaded, and until when
-```
-
-### Diagnosing a failed portal launch
-
-Each session writes a directory under your home:
-
-```
-~/ondemand/data/sys/dashboard/batch_connect/sys/bc_desktop/<cluster>/output/<session-uuid>/
-```
-
-`output.log` holds session stdout. `job_script_options.json` shows the `sbatch` arguments
-the portal built, which is the fastest way to confirm what was actually requested.
-
----
-
-## Repository layout
-
-```
-Agentic-ARC/
-├── README.md
-├── config.yaml                  # all settings live here
-└── SCRIPTS/
-    ├── lib_config.sh            # shared config parser and output helpers
-    ├── setup_vscode_arc.sh      # one-time: install VS Code + extensions
-    └── start_ai_session.sh      # per-session: start Ollama + VS Code
-```
-
-`lib_config.sh` is sourced by the other two, not run directly.
-
----
-
-## Notes and contributions
-
-Verified on Arc in November 2026 with Ollama 0.15.6 and OnDemand 4.0.1 on the `gpu2v100`
-partition. Module versions, partition defaults, and policies change — if something here is
-stale or wrong on your account, corrections are welcome.
-
-For Arc account and policy questions, go through the UTSA Service Now portal rather than
-this repository.
+#!/bin/bash
+# =============================================================================
+# start_ai_session.sh — bring up Ollama + Kilo inside an allocated GPU session
+#
+# Run this first thing in every new virtual desktop session on a GPU node, or
+# install it as a desktop autostart entry so it runs on its own.
+# Idempotent: anything already running is left alone.
+#
+#   start_ai_session.sh                      Ollama + kilo remote + VS Code
+#   start_ai_session.sh qwen3.8-128k         preload only this model
+#   start_ai_session.sh --headless           Ollama + kilo remote, no editor
+#   start_ai_session.sh --no-code            no VS Code
+#   start_ai_session.sh --no-remote          no kilo remote
+#   start_ai_session.sh --status             report and exit
+#   start_ai_session.sh --stop               stop kilo remote and Ollama
+#   start_ai_session.sh --install-autostart  run automatically on GPU desktops
+#   start_ai_session.sh --remove-autostart   undo the above
+#
+# All settings come from ../config.yaml. Any OLLAMA_* variable already set in
+# the environment overrides the config, so one-off changes work:
+#   OLLAMA_KEEP_ALIVE=5m start_ai_session.sh
+# =============================================================================
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
+# shellcheck source=lib_config.sh
+source "${SCRIPT_DIR}/lib_config.sh" || { echo "cannot source lib_config.sh" >&2; exit 1; }
+
+aa_init "${SCRIPT_DIR}" || exit 1
+
+MODEL_OVERRIDE=''
+LAUNCH_CODE=true
+aa_is_true "$(aa_cfg launch_vscode true)" || LAUNCH_CODE=false
+LAUNCH_REMOTE=true
+aa_is_true "$(aa_cfg kilo_remote true)" || LAUNCH_REMOTE=false
+MODE=start        # start | status | stop | autostart | install-autostart | remove-autostart
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --no-code)           LAUNCH_CODE=false; shift ;;
+        --no-remote)         LAUNCH_REMOTE=false; shift ;;
+        --headless)          LAUNCH_CODE=false; shift ;;
+        --status)            MODE=status; shift ;;
+        --stop)              MODE=stop; shift ;;
+        --autostart)         MODE=autostart; shift ;;
+        --install-autostart) MODE=install-autostart; shift ;;
+        --remove-autostart)  MODE=remove-autostart; shift ;;
+        -h|--help)           sed -n '3,21p' "$0"; exit 0 ;;
+        -*)                  echo "unknown option: $1" >&2; exit 2 ;;
+        *)                   MODEL_OVERRIDE="$1"; shift ;;
+    esac
+done
+
+# Models to load at startup: a name on the command line, else the
+# preload_models list, else default_model.
+if [[ -n "${MODEL_OVERRIDE}" ]]; then
+    PRELOAD=("${MODEL_OVERRIDE}")
+elif [[ -v CFG_PRELOAD_MODELS_LIST[@] && ${#CFG_PRELOAD_MODELS_LIST[@]} -gt 0 ]]; then
+    PRELOAD=("${CFG_PRELOAD_MODELS_LIST[@]}")
+else
+    PRELOAD=("$(aa_cfg default_model 'qwen3-coder:latest')")
+fi
+
+PROJECT_ROOT="$(aa_cfg project_root "/work/${AA_USER}")"
+VSCODE_BIN="$(aa_cfg vscode_dir "${AA_HOME}/VSCode-linux-x64")/bin/code"
+OLLAMA_MODULE="$(aa_cfg ollama_module ollama)"
+OLLAMA_BIN="$(aa_cfg ollama_bin '')"            # user-installed Ollama; empty = module
+OLLAMA_MODELS_DIR="$(aa_cfg ollama_models_dir "/work/${AA_USER}/ollama/models")"
+OLLAMA_SCREEN="$(aa_cfg screen_session ollama)"
+TIMEOUT="$(aa_cfg startup_timeout 30)"
+OLLAMA_URL="$(aa_ollama_url)"
+CONDA_ENV="$(aa_cfg conda_env '')"
+CONDA_BASE="$(aa_cfg conda_base '')"
+KILO_SCREEN="$(aa_cfg kilo_screen_session kilo)"
+KILO_DIR="$(aa_cfg kilo_remote_dir "/work/${AA_USER}")"
+KILO_MIN_VERSION="7.4.2"     # first CLI whose remote sessions expose local models
+NODE_MIN_MAJOR=18            # most MCP servers, Playwright included, need this
+
+AUTOSTART_DIR="${AA_HOME}/.config/autostart"
+AUTOSTART_FILE="${AUTOSTART_DIR}/agentic-arc.desktop"
+LOG_DIR="${AA_HOME}/.agentic-arc/logs"
+
+
+# =============================================================================
+# helpers
+# =============================================================================
+
+# True if a screen session with exactly this name exists on this node.
+# The listing is captured before grepping because `screen -ls` exits non-zero
+# even when sessions exist, which under pipefail would fail a direct pipe.
+screen_running() {
+    local listing
+    listing="$(screen -ls 2>/dev/null)"
+    grep -qE "^[[:space:]]+[0-9]+\.${1}[[:space:]]" <<< "${listing}"
+}
+
+# Make the `module` command available. It is a shell function defined by the
+# login profile, so it is missing in non-login contexts such as desktop
+# autostart.
+ensure_module() {
+    type module &>/dev/null && return 0
+    local f
+    set +u
+    for f in /etc/profile.d/lmod.sh /etc/profile.d/modules.sh \
+             /usr/share/lmod/lmod/init/bash; do
+        # shellcheck disable=SC1090
+        [[ -r "${f}" ]] && source "${f}" && type module &>/dev/null && { set -u; return 0; }
+    done
+    set -u
+    return 1
+}
+
+# Activate the configured conda environment, which provides the kilo CLI and a
+# modern Node. Everything launched afterwards — VS Code, kilo remote, and the
+# MCP servers they spawn — inherits this PATH.
+activate_conda() {
+    [[ -z "${CONDA_ENV}" ]] && return 0
+    [[ "${CONDA_DEFAULT_ENV:-}" == "${CONDA_ENV}" ]] && return 0
+
+    local base="${CONDA_BASE}" candidate
+    if [[ -z "${base}" ]] && command -v conda &>/dev/null; then
+        base="$(conda info --base 2>/dev/null)"
+    fi
+    if [[ -z "${base}" && -n "${CONDA_EXE:-}" ]]; then
+        base="$(dirname "$(dirname "${CONDA_EXE}")")"
+    fi
+    if [[ -z "${base}" ]]; then
+        for candidate in "${AA_HOME}/miniconda3" "${AA_HOME}/miniforge3" \
+                         "${AA_HOME}/anaconda3" "/work/${AA_USER}/miniconda3" \
+                         "/work/${AA_USER}/miniforge3" "/work/${AA_USER}/anaconda3"; do
+            [[ -r "${candidate}/etc/profile.d/conda.sh" ]] && { base="${candidate}"; break; }
+        done
+    fi
+    if [[ -z "${base}" || ! -r "${base}/etc/profile.d/conda.sh" ]]; then
+        warn "cannot find conda — set conda_base in ${AA_CONFIG_FILE}"
+        return 1
+    fi
+
+    # conda's activation scripts reference unset variables; relax -u around them
+    set +u
+    # shellcheck disable=SC1091
+    source "${base}/etc/profile.d/conda.sh"
+    conda activate "${CONDA_ENV}"
+    local rc=$?
+    set -u
+    return "${rc}"
+}
+
+# 0 if version $1 >= version $2
+version_ge() {
+    [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" == "$2" ]]
+}
+
+has_gpu() {
+    [[ -n "$(nvidia-smi -L 2>/dev/null)" ]]
+}
+
+
+# =============================================================================
+# autostart management — no allocation needed
+# =============================================================================
+
+if [[ "${MODE}" == install-autostart ]]; then
+    mkdir -p "${AUTOSTART_DIR}"
+    cat > "${AUTOSTART_FILE}" << EOF
+[Desktop Entry]
+Type=Application
+Name=Agentic ARC session
+Comment=Start Ollama and kilo remote when a desktop opens on a GPU node
+Exec=${SCRIPT_PATH} --autostart
+Terminal=false
+X-GNOME-Autostart-enabled=true
+EOF
+    ok "installed ${AUTOSTART_FILE}"
+    printf '  Desktops on GPU nodes will now run this script at login.\n'
+    printf '  Desktops without a GPU are skipped. Logs: %s\n' "${LOG_DIR}"
+    exit 0
+fi
+
+if [[ "${MODE}" == remove-autostart ]]; then
+    if rm -f "${AUTOSTART_FILE}"; then ok "removed ${AUTOSTART_FILE}"; fi
+    exit 0
+fi
+
+if [[ "${MODE}" == autostart ]]; then
+    # Runs with no terminal attached, so everything goes to a log file.
+    mkdir -p "${LOG_DIR}"
+    LOG_FILE="${LOG_DIR}/session-${SLURM_JOB_ID:-nojob}-$(hostname -s).log"
+    exec >> "${LOG_FILE}" 2>&1
+    _C_HEAD=''; _C_OK=''; _C_WARN=''; _C_BAD=''; _C_OFF=''
+    printf '\n===== autostart %s =====\n' "$(date '+%F %T')"
+    if ! has_gpu; then
+        printf 'no GPU visible on %s — not a GPU desktop, nothing to do\n' "$(hostname)"
+        exit 0
+    fi
+    LAUNCH_CODE=false
+    aa_is_true "$(aa_cfg autostart_vscode true)" && LAUNCH_CODE=true
+fi
+
+
+# =============================================================================
+# environment
+# =============================================================================
+
+aa_export_ollama_env
+
+activate_conda || warn "could not activate conda env '${CONDA_ENV}'"
+
+# With no ollama_bin set, an Ollama inside the active conda env still wins over
+# the module. Otherwise the client on PATH would be the env's while the server
+# started by the module was another version — the mismatch behind pulls failing
+# with "requires a newer version of Ollama".
+if [[ -z "${OLLAMA_BIN}" && -n "${CONDA_PREFIX:-}" && -x "${CONDA_PREFIX}/bin/ollama" ]]; then
+    OLLAMA_BIN="${CONDA_PREFIX}/bin/ollama"
+    printf '  using Ollama from the conda env: %s\n' "${OLLAMA_BIN}"
+fi
+
+if [[ -n "${OLLAMA_BIN}" ]]; then
+    # A user-installed Ollama (conda env or install_ollama.sh) replaces the module. The
+    # module is what normally sets OLLAMA_MODELS, so set it here instead.
+    if [[ -x "${OLLAMA_BIN}" ]]; then
+        PATH="$(dirname "${OLLAMA_BIN}"):${PATH}"
+        export OLLAMA_MODELS="${OLLAMA_MODELS:-${OLLAMA_MODELS_DIR}}"
+    else
+        warn "ollama_bin is set but not executable: ${OLLAMA_BIN}"
+        warn "falling back to the '${OLLAMA_MODULE}' module"
+        OLLAMA_BIN=''
+    fi
+fi
+if [[ -z "${OLLAMA_BIN}" ]]; then
+    ensure_module || warn "no 'module' command — cannot load ${OLLAMA_MODULE}"
+    # Loaded unconditionally so the ollama client is on PATH even when the
+    # server was started by an earlier run.
+    module load "${OLLAMA_MODULE}" &>/dev/null || warn "module load ${OLLAMA_MODULE} failed"
+fi
+
+
+
+# =============================================================================
+# stop
+# =============================================================================
+
+if [[ "${MODE}" == stop ]]; then
+    say "Stopping"
+    for name in "${KILO_SCREEN}" "${OLLAMA_SCREEN}"; do
+        if screen_running "${name}"; then
+            screen -S "${name}" -X quit && ok "stopped screen session '${name}'"
+        else
+            printf '  %s: not running\n' "${name}"
+        fi
+    done
+    exit 0
+fi
+
+
+# =============================================================================
+say "Session"
+printf '  config:    %s\n' "${AA_CONFIG_FILE}"
+printf '  host:      %s\n' "$(hostname)"
+if [[ -n "${SLURM_JOB_ID:-}" ]]; then
+    printf '  job:       %s   partition %s\n' \
+        "${SLURM_JOB_ID}" "${SLURM_JOB_PARTITION:-?}"
+    remaining="$(squeue -h -j "${SLURM_JOB_ID}" -o '%L' 2>/dev/null)"
+    [[ -n "${remaining}" ]] && printf '  walltime:  %s remaining\n' "${remaining}"
+else
+    warn "no SLURM_JOB_ID — are you inside an allocation?"
+fi
+
+gpus="$(nvidia-smi --query-gpu=index,name,memory.used,memory.total \
+        --format=csv,noheader 2>/dev/null)"
+if [[ -n "${gpus}" ]]; then
+    while IFS= read -r line; do printf '  gpu:       %s\n' "${line}"; done <<< "${gpus}"
+else
+    bad "nvidia-smi returned nothing — no GPU in this allocation"
+    warn "relaunch the session on a GPU partition"
+fi
+
+[[ -n "${CONDA_ENV}" ]] && printf '  conda:     %s\n' "${CONDA_DEFAULT_ENV:-not active}"
+
+KILO_BIN="$(command -v kilo 2>/dev/null || true)"
+if [[ -n "${KILO_BIN}" ]]; then
+    kilo_version="$(kilo --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+    printf '  kilo:      %s (%s)\n' "${kilo_version:-unknown version}" "${KILO_BIN}"
+    if [[ -n "${kilo_version}" ]] && ! version_ge "${kilo_version}" "${KILO_MIN_VERSION}"; then
+        warn "kilo ${kilo_version} is older than ${KILO_MIN_VERSION} — remote sessions"
+        warn "will not offer your Ollama models. Upgrade with: kilo upgrade"
+    fi
+else
+    warn "kilo CLI not found on PATH — set conda_env in ${AA_CONFIG_FILE}"
+fi
+
+node_version="$(node --version 2>/dev/null | tr -d v)"
+if [[ -n "${node_version}" ]]; then
+    printf '  node:      %s (%s)\n' "${node_version}" "$(command -v node)"
+    if [[ "${node_version%%.*}" -lt "${NODE_MIN_MAJOR}" ]]; then
+        warn "Node ${node_version} is too old for MCP servers (need ${NODE_MIN_MAJOR}+)"
+        warn "fix: conda install -n ${CONDA_ENV:-<env>} -c conda-forge 'nodejs>=20'"
+    fi
+else
+    warn "node not found — MCP servers will not start"
+fi
+
+
+# =============================================================================
+say "Ollama"
+if aa_ollama_serving; then
+    ok "already serving at ${OLLAMA_URL}"
+elif [[ "${MODE}" == status ]]; then
+    warn "not running"
+else
+    if [[ -z "${OLLAMA_MODELS:-}" ]]; then
+        warn "OLLAMA_MODELS is unset — the module normally sets it"
+        warn "without it the server falls back to ~/.ollama and will report zero models"
+    else
+        printf '  models:    %s\n' "${OLLAMA_MODELS}"
+    fi
+
+    # The server's environment is passed in explicitly. With the module, the
+    # screen session starts a fresh login shell, so the module load is
+    # repeated there — skipping it is the classic cause of a server that
+    # starts fine and reports {"models":[]}.
+    env_exports=''
+    for entry in "${AA_OLLAMA_EXPORTED[@]}"; do
+        entry="${entry%% (from environment)}"
+        env_exports+="export ${entry%%=*}='${entry#*=}'"$'\n'
+    done
+
+    if [[ -n "${OLLAMA_BIN}" ]]; then
+        screen -dmS "${OLLAMA_SCREEN}" bash -c "
+            export OLLAMA_MODELS='${OLLAMA_MODELS}'
+            ${env_exports}
+            exec '${OLLAMA_BIN}' serve
+        "
+    else
+        screen -dmS "${OLLAMA_SCREEN}" bash -lc "
+            module load ${OLLAMA_MODULE}
+            ${env_exports}
+            exec ollama serve
+        "
+    fi
+
+    printf '  waiting for server '
+    for _ in $(seq 1 "${TIMEOUT}"); do
+        sleep 1
+        printf '.'
+        aa_ollama_serving && break
+    done
+    printf '\n'
+
+    if aa_ollama_serving; then
+        ok "started (screen session '${OLLAMA_SCREEN}')"
+    else
+        bad "server did not come up within ${TIMEOUT}s"
+        bad "look at the log with: screen -r ${OLLAMA_SCREEN}"
+        exit 1
+    fi
+fi
+
+if aa_ollama_serving; then
+    n="$(curl -s --max-time 5 "${OLLAMA_URL}/api/tags" | grep -o '"name"' | wc -l)"
+    if [[ "${n}" -gt 0 ]]; then
+        ok "${n} models visible"
+    else
+        bad "server is up but reports ZERO models"
+        bad "OLLAMA_MODELS is wrong inside the screen session"
+        bad "check with: screen -r ${OLLAMA_SCREEN}"
+    fi
+    printf '  settings:\n'
+    printf '    %s\n' "${AA_OLLAMA_EXPORTED[@]}"
+
+    server_version="$(curl -s --max-time 5 "${OLLAMA_URL}/api/version" \
+                      | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+    printf '  server:    Ollama %s\n' "${server_version:-unknown}"
+    # Pulls are done by the server, so a newer client alone does not help: a
+    # model needing a newer Ollama fails with "412 ... requires a newer
+    # version" until the server itself is replaced.
+    client_bin="${OLLAMA_BIN:-$(command -v ollama 2>/dev/null)}"
+    if [[ -n "${client_bin}" && -n "${server_version}" ]]; then
+        # With a server running, `ollama --version` prints the server version
+        # first and "client version is X" last, so take the last match.
+        client_version="$("${client_bin}" --version 2>/dev/null \
+                          | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | tail -1)"
+        if [[ -n "${client_version}" && "${client_version}" != "${server_version}" ]]; then
+            warn "the running server is ${server_version}, but ${client_bin} is ${client_version}"
+            if [[ -z "${OLLAMA_BIN}" ]]; then
+                warn "to use ${client_version}, set in ${AA_CONFIG_FILE}:"
+                warn "  ollama_bin: ${client_bin}"
+            fi
+            warn "then restart: $(basename "$0") --stop, and start again"
+        fi
+    fi
+fi
+
+# --- context-length variants ---------------------------------------------------
+# Each model_variants line is "<variant> <base model> <context>". A variant is
+# the base model with num_ctx baked in, so every model gets its own context
+# length instead of sharing OLLAMA_CONTEXT_LENGTH. Kilo talks to Ollama through
+# the OpenAI-compatible API, which cannot pass num_ctx per request, so this is
+# the only per-model control. Variants share the base model's weights on disk.
+if aa_ollama_serving && [[ -v CFG_MODEL_VARIANTS_LIST[@] ]]; then
+    say "Model variants"
+    for spec in "${CFG_MODEL_VARIANTS_LIST[@]}"; do
+        read -r v_name v_base v_ctx _ <<< "${spec}"
+        if [[ -z "${v_ctx}" || ! "${v_ctx}" =~ ^[0-9]+$ ]]; then
+            warn "skipping malformed line (want: name base context): ${spec}"
+            continue
+        fi
+        if ollama show "${v_name}" &>/dev/null; then
+            ok "${v_name}  (${v_base}, num_ctx ${v_ctx})"
+        elif [[ "${MODE}" == status ]]; then
+            warn "${v_name} not created yet"
+        elif ! ollama show "${v_base}" &>/dev/null; then
+            warn "${v_name}: base model ${v_base} not pulled — run: ollama pull ${v_base}"
+        else
+            modelfile="$(mktemp)"
+            printf 'FROM %s\nPARAMETER num_ctx %s\n' "${v_base}" "${v_ctx}" > "${modelfile}"
+            if ollama create "${v_name}" -f "${modelfile}" &>/dev/null; then
+                ok "created ${v_name}  (${v_base}, num_ctx ${v_ctx})"
+            else
+                bad "could not create ${v_name} — try by hand: ollama create ${v_name} -f <Modelfile>"
+            fi
+            rm -f "${modelfile}"
+        fi
+    done
+    printf '  To change a context length, give the variant a new name (e.g. -256k)\n'
+    printf '  or remove the old one first: ollama rm <variant>\n'
+fi
+
+
+# =============================================================================
+if [[ "${MODE}" == status ]]; then
+    say "Loaded models"
+    ollama ps 2>/dev/null | sed 's/^/  /' || warn "ollama ps unavailable"
+    say "Kilo remote"
+    if screen_running "${KILO_SCREEN}"; then
+        ok "running (screen session '${KILO_SCREEN}', launched from ${KILO_DIR})"
+    else
+        warn "not running — --status only reports; start it with:"
+        warn "  $(basename "$0") --headless    (keeps Ollama, skips VS Code)"
+    fi
+    exit 0
+fi
+
+
+# =============================================================================
+if aa_is_true "$(aa_cfg preload_model true)"; then
+    say "Preloading"
+    # One 32 GB card holds one of these models. On a single-GPU node, loading
+    # a second would evict the first, so only the first is preloaded — that
+    # way a session launched from a phone onto any partition still comes up
+    # sensibly. Point every Kilo role at that model on such nodes.
+    gpu_count="$(nvidia-smi -L 2>/dev/null | grep -c '^GPU')"
+    if [[ -z "${MODEL_OVERRIDE}" && "${gpu_count}" -eq 1 && ${#PRELOAD[@]} -gt 1 ]]; then
+        warn "1 GPU on this node — preloading only ${PRELOAD[0]}"
+        warn "(Kilo roles that use another model will swap it out; gpu2v100 avoids this)"
+        PRELOAD=("${PRELOAD[0]}")
+    fi
+    # An empty prompt loads the weights (and allocates the KV cache for the
+    # model's context length) without generating anything, getting the cold
+    # start out of the way before the first real request.
+    for m in "${PRELOAD[@]}"; do
+        reply="$(curl -s --max-time 600 "${OLLAMA_URL}/api/generate" \
+                 -d "{\"model\":\"${m}\",\"prompt\":\"\",\"stream\":false}")"
+        if grep -q '"done"' <<< "${reply}"; then
+            ok "loaded ${m}"
+        else
+            # Show Ollama's own reason rather than guessing at one. A model too
+            # new for the server typically reports an unknown architecture.
+            reason="$(sed -n 's/.*"error"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<< "${reply}")"
+            warn "could not load ${m}: ${reason:-no reply from the server (timed out?)}"
+            if [[ "${reason}" == *architecture* || "${reason}" == *newer* ]]; then
+                warn "this model needs a newer Ollama than ${server_version:-the running server}"
+            fi
+        fi
+    done
+    ps_out="$(ollama ps 2>/dev/null)"
+    [[ -n "${ps_out}" ]] && printf '  %s\n' "${ps_out//$'\n'/$'\n'  }"
+    # PROCESSOR must read "100% GPU". "100% CPU" means no GPU is in use at all;
+    # a split such as "40%/60% CPU/GPU" means the model did not fit in VRAM.
+    if grep -q '100% CPU' <<< "${ps_out}"; then
+        bad "models are running on the CPU only — the GPU is not being used"
+        bad "likely a CPU-only Ollama build. Check: conda list ollama"
+        bad "the build string must start with cuda_129 (CUDA 13 builds skip V100s):"
+        bad "  conda install -n ${CONDA_ENV:-<env>} \"conda-forge::ollama=*=cuda_129*\""
+        bad "then: $(basename "$0") --stop, and start again"
+    elif grep -q 'CPU' <<< "${ps_out}"; then
+        warn "part of a model is on the CPU — weights + KV cache did not fit the card"
+        warn "use a shorter-context variant or a partition with more GPUs"
+    fi
+fi
+
+
+# =============================================================================
+# kilo remote makes this node reachable from the Kilo app and Cloud Agents
+# dashboard. It does not create a session by itself: you start one from the
+# phone and pick this machine as the destination. New sessions must be in a
+# child folder of the directory it was launched from, so launch it from the
+# folder that holds all your projects.
+if [[ "${LAUNCH_REMOTE}" == true ]]; then
+    say "Kilo remote"
+    if screen_running "${KILO_SCREEN}"; then
+        ok "already running (screen session '${KILO_SCREEN}')"
+    elif [[ -z "${KILO_BIN}" ]]; then
+        bad "kilo CLI not found — cannot start remote mode"
+    elif [[ ! -d "${KILO_DIR}" ]]; then
+        bad "kilo_remote_dir does not exist: ${KILO_DIR}"
+    else
+        # Plain bash -c, not a login shell: the PATH captured here already has
+        # the conda env, and a login profile could reorder it. Passing PATH
+        # keeps the modern Node first for any MCP servers kilo spawns.
+        screen -dmS "${KILO_SCREEN}" bash -c \
+            "export PATH='${PATH}'; cd '${KILO_DIR}' && exec '${KILO_BIN}' remote"
+        sleep 5
+        if screen_running "${KILO_SCREEN}"; then
+            ok "running from ${KILO_DIR} (screen session '${KILO_SCREEN}')"
+        else
+            bad "kilo remote exited straight away"
+            bad "run it by hand to see why: cd ${KILO_DIR} && kilo remote"
+        fi
+    fi
+fi
+
+
+# =============================================================================
+if [[ "${LAUNCH_CODE}" == true ]]; then
+    say "VS Code"
+    if [[ ! -x "${VSCODE_BIN}" ]]; then
+        bad "not found at ${VSCODE_BIN}"
+        bad "run ${SCRIPT_DIR}/setup_vscode_arc.sh first"
+    elif [[ ! -d "${PROJECT_ROOT}" ]]; then
+        bad "project root does not exist: ${PROJECT_ROOT}"
+        bad "fix project_root in ${AA_CONFIG_FILE}"
+    else
+        ok "launching on ${PROJECT_ROOT}"
+        # Inherits this script's PATH, so the Kilo extension's MCP servers get
+        # the conda env's Node rather than the system one.
+        nohup "${VSCODE_BIN}" "${PROJECT_ROOT}" &>/dev/null &
+        disown
+    fi
+fi
+
+
+# =============================================================================
+say "Ready"
+cat << EOF
+
+  Kilo reads its model and provider settings from ~/.config/kilo/kilo.jsonc.
+  Ollama is at ${OLLAMA_URL} — use the IPv4 literal, not "localhost".
+
+  From your phone (Kilo app):
+      new session -> pick this machine, not Cloud Agent -> a folder under
+      ${KILO_DIR} -> an ollama/ model
+
+  From VS Code: type /remote in the Kilo panel to mirror that session too.
+
+  Before your walltime expires:
+      - commit and push your work
+      - have the agent append what changed to memory-bank/progress.md
+
+  Handy:
+      start_ai_session.sh --status
+      screen -r ${KILO_SCREEN}        screen -r ${OLLAMA_SCREEN}
+      ollama ps
+      squeue -h -j \$SLURM_JOB_ID -o %L
+
+EOF
 
