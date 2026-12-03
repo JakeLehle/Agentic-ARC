@@ -157,6 +157,56 @@ has_gpu() {
     [[ -n "$(nvidia-smi -L 2>/dev/null)" ]]
 }
 
+# Report the agent kit from KILO/ (skills + brain memory server): installed or
+# not, and whether the installed copy matches this checkout. After a git pull
+# the repo can be ahead of what Kilo actually loads; this is where that shows.
+# Paths follow install_kilo_kit.sh: environment > config.yaml > default.
+report_agent_kit() {
+    local kit_dir="${SCRIPT_DIR}/../KILO" skills_dir cfg_dir server py db s count
+    local n_repo=0 n_ok=0 stale=()
+    [[ -d "${kit_dir}/skills" ]] || return 0
+    skills_dir="${KILO_SKILLS_DIR:-$(aa_cfg kilo_skills_dir "${AA_HOME}/.kilo/skills")}"
+    cfg_dir="${KILO_CONFIG_DIR:-$(aa_cfg kilo_config_dir "${XDG_CONFIG_HOME:-${AA_HOME}/.config}/kilo")}"
+    server="${AA_HOME}/.kilo/mcp/brain/brain_server.py"
+
+    for s in "${kit_dir}"/skills/*/; do
+        s="$(basename "${s}")"
+        n_repo=$((n_repo + 1))
+        if [[ -d "${skills_dir}/${s}" ]] && diff -rq "${kit_dir}/skills/${s}" "${skills_dir}/${s}" &>/dev/null; then
+            n_ok=$((n_ok + 1))
+        else
+            stale+=("${s}")
+        fi
+    done
+
+    if [[ ${n_ok} -eq 0 && ! -f "${server}" ]]; then
+        warn "agent kit not installed — no skills, no long-term memory"
+        warn "install once: ${SCRIPT_DIR}/install_kilo_kit.sh"
+        return 0
+    fi
+    printf '  skills:    %s of %s current (%s)\n' "${n_ok}" "${n_repo}" "${skills_dir}"
+    [[ ${#stale[@]} -gt 0 ]] && warn "missing or out of date: ${stale[*]} — re-run install_kilo_kit.sh"
+
+    if [[ ! -f "${server}" ]]; then
+        warn "brain memory server not installed — re-run install_kilo_kit.sh"
+        return 0
+    fi
+    cmp -s "${kit_dir}/mcp/brain/brain_server.py" "${server}" \
+        || warn "installed brain server differs from this repo — re-run install_kilo_kit.sh"
+    # grep -s: kilo.json, kilo.jsonc and the opencode.* names are all accepted
+    if ! grep -qs 'brain_server.py' "${cfg_dir}"/kilo.json* "${cfg_dir}"/opencode.json*; then
+        warn "brain is not registered in ${cfg_dir}/kilo.jsonc — re-run install_kilo_kit.sh"
+        return 0
+    fi
+    py="${BRAIN_PYTHON:-$(aa_cfg brain_python '')}"
+    [[ -x "${py}" ]] || py=/usr/bin/python3
+    [[ -x "${py}" ]] || py="$(command -v python3 2>/dev/null)"
+    db="${BRAIN_DB:-$(aa_cfg brain_db '')}"
+    count="$(BRAIN_DB="${db}" timeout 10 "${py}" "${server}" --cli stats 2>/dev/null \
+             | awk '$1 != "archived" && $2 ~ /^[0-9]+$/ { n += $2 } END { print n + 0 }')"
+    printf '  memory:    %s entries in brain\n' "${count:-?}"
+}
+
 
 # =============================================================================
 # autostart management — no allocation needed
@@ -301,6 +351,8 @@ if [[ -n "${node_version}" ]]; then
 else
     warn "node not found — MCP servers will not start"
 fi
+
+report_agent_kit
 
 
 # =============================================================================
@@ -561,9 +613,13 @@ cat << EOF
 
   From VS Code: type /remote in the Kilo panel to mirror that session too.
 
+  First session in a project: ask the agent to run its project-onboarding
+  skill (AGENTS.md, TASKS.md, memory-bank/, .kilo/kilo.jsonc).
+
   Before your walltime expires:
-      - commit and push your work
-      - have the agent append what changed to memory-bank/progress.md
+      - ask the agent to run its session-handoff skill (progress log,
+        TASKS.md, commit, long-term memory)
+      - push your work
 
   Handy:
       start_ai_session.sh --status

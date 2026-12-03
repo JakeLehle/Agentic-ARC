@@ -1,49 +1,66 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # =============================================================================
-# install.sh — kilo-agent-kit: skills + `brain` long-term memory MCP for Kilo Code
+# install_kilo_kit.sh — install the agent kit into Kilo: skills + "brain" memory
 #
-#   bash install.sh              install / update (idempotent, backs up what it replaces)
-#   bash install.sh --dry-run    show what would happen, change nothing
-#   bash install.sh --uninstall  remove skills + server code (keeps memory DB and config)
+# Copies KILO/skills/ into Kilo's global skills dir, installs the brain MCP
+# server (KILO/mcp/brain/), registers it in ~/.config/kilo/kilo.jsonc (comments
+# preserved, original backed up), and adds KILO/AGENTS.global.md to Kilo's
+# global AGENTS.md. Run it once after setup step 5, and again after a git pull.
+# Idempotent — re-run any time. $HOME is shared storage, so one install serves
+# every node.
 #
-# Overrides (environment):
-#   KILO_CONFIG_DIR   default ~/.config/kilo
-#   KILO_SKILLS_DIR   default ~/.kilo/skills
-#   BRAIN_PYTHON      python3 to run the server with (default: system python3, 3.6+)
-#   BRAIN_DB          default ~/.local/share/kilo-brain/brain.db
+#   install_kilo_kit.sh              install / update
+#   install_kilo_kit.sh --check      report what would change, change nothing
+#   install_kilo_kit.sh --uninstall  remove skills + server (keeps memory DB and config)
 #
-# Run it on a login or compute node: $HOME is shared, so one install serves every node.
+# Paths come from the "Agent kit" section of ../config.yaml. As with the
+# ollama_env_* keys, a variable already set in the environment wins:
+#   KILO_CONFIG_DIR   (kilo_config_dir)  default ~/.config/kilo
+#   KILO_SKILLS_DIR   (kilo_skills_dir)  default ~/.kilo/skills
+#   BRAIN_PYTHON      (brain_python)     default: system python3 if 3.6+
+#   BRAIN_DB          (brain_db)         default ~/.local/share/kilo-brain/brain.db
 # =============================================================================
+
 set -euo pipefail
 
-KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CFG_DIR="${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}"
-SKILLS_DIR="${KILO_SKILLS_DIR:-$HOME/.kilo/skills}"
-# Backups live OUTSIDE the skills dir: Kilo scans every folder in it, and a
-# "name.bak" copy would load as a duplicate skill whose name mismatches its folder.
-BACKUP_DIR="$HOME/.kilo/backups/$(date +%Y%m%d-%H%M%S)"
-MCP_DIR="$HOME/.kilo/mcp/brain"
-SERVER="$MCP_DIR/brain_server.py"
-TS="$(date +%Y%m%d-%H%M%S)"
-RETIRED_SKILLS="server-recon safe-server-changes test-project debug-service deploy-service"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(dirname "${SCRIPT_DIR}")"
+KIT_DIR="${REPO_DIR}/KILO"
+# shellcheck source=lib_config.sh
+source "${SCRIPT_DIR}/lib_config.sh" || { echo "cannot source lib_config.sh" >&2; exit 1; }
 
 DRY=0; MODE=install
 for a in "$@"; do
   case "$a" in
-    --dry-run)   DRY=1 ;;
-    --uninstall) MODE=uninstall ;;
-    -h|--help)   sed -n '3,16p' "$0"; exit 0 ;;
-    *)           echo "unknown option: $a" >&2; exit 2 ;;
+    --check|--dry-run) DRY=1 ;;
+    --uninstall)       MODE=uninstall ;;
+    -h|--help)         sed -n '3,22p' "$0"; exit 0 ;;
+    *)                 echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
 
-if [[ -t 1 ]]; then H=$'\033[1;36m'; G=$'\033[0;32m'; Y=$'\033[0;33m'; R=$'\033[0;31m'; N=$'\033[0m'
-else H=''; G=''; Y=''; R=''; N=''; fi
-say()  { printf '\n%s==> %s%s\n' "$H" "$*" "$N"; }
-ok()   { printf '  %s[ok]%s %s\n' "$G" "$N" "$*"; }
-warn() { printf '  %s[!!]%s %s\n' "$Y" "$N" "$*"; }
-bad()  { printf '  %s[xx]%s %s\n' "$R" "$N" "$*" >&2; }
-do_()  { if [[ "$DRY" == 1 ]]; then echo "  [dry-run] $*"; else "$@"; fi; }
+aa_init "${SCRIPT_DIR}" || exit 1
+[[ -d "${KIT_DIR}/skills" ]] || { bad "kit not found at ${KIT_DIR} — run this from a full clone"; exit 1; }
+
+# environment > config.yaml > default
+CFG_DIR="${KILO_CONFIG_DIR:-$(aa_cfg kilo_config_dir "${XDG_CONFIG_HOME:-${AA_HOME}/.config}/kilo")}"
+SKILLS_DIR="${KILO_SKILLS_DIR:-$(aa_cfg kilo_skills_dir "${AA_HOME}/.kilo/skills")}"
+BRAIN_PYTHON="${BRAIN_PYTHON:-$(aa_cfg brain_python '')}"
+BRAIN_DB="${BRAIN_DB:-$(aa_cfg brain_db '')}"
+[[ -n "${BRAIN_DB}" ]] && export BRAIN_DB      # so the smoke test uses the same database
+
+# Backups live OUTSIDE the skills dir: Kilo scans every folder in it, and a
+# "name.bak" copy would load as a duplicate skill whose name mismatches its folder.
+BACKUP_DIR="${AA_HOME}/.kilo/backups/$(date +%Y%m%d-%H%M%S)"
+MCP_DIR="${AA_HOME}/.kilo/mcp/brain"
+SERVER="${MCP_DIR}/brain_server.py"
+TS="$(date +%Y%m%d-%H%M%S)"
+RETIRED_SKILLS="server-recon safe-server-changes test-project debug-service deploy-service"
+
+do_()  { if [[ "$DRY" == 1 ]]; then echo "  [check] would run: $*"; else "$@"; fi; }
+
+printf '  config:    %s\n' "${AA_CONFIG_FILE}"
+printf '  kit:       %s\n' "${KIT_DIR}"
 
 SKILLS=$(cd "$KIT_DIR/skills" && ls -d */ | tr -d '/')
 
@@ -55,11 +72,11 @@ backup() {   # backup <path>  -> moves it under $BACKUP_DIR, keeping its name
 
 # --------------------------------------------------------------------------- uninstall
 if [[ "$MODE" == uninstall ]]; then
-  say "Uninstalling kilo-agent-kit"
+  say "Uninstalling the agent kit"
   for s in $SKILLS; do [[ -d "$SKILLS_DIR/$s" ]] && do_ rm -rf "$SKILLS_DIR/$s" && ok "removed skill $s"; done
   [[ -d "$MCP_DIR" ]] && do_ rm -rf "$MCP_DIR" && ok "removed $MCP_DIR"
   warn "Left in place: the memory DB (~/.local/share/kilo-brain/), the 'brain' entry in"
-  warn "$CFG_DIR/kilo.json(c), and the kilo-agent-kit block in $CFG_DIR/AGENTS.md."
+  warn "$CFG_DIR/kilo.json(c), and the agent-kit block in $CFG_DIR/AGENTS.md."
   exit 0
 fi
 
@@ -77,14 +94,14 @@ for cand in "${BRAIN_PYTHON:-}" /usr/bin/python3 /usr/local/bin/python3 "$(comma
 done
 if [[ -z "$PY" ]]; then
   bad "no python3 >= 3.6 with sqlite3 found"
-  bad "fix: set BRAIN_PYTHON=/path/to/python3 (any conda env's python works)"
+  bad "fix: set brain_python in ${AA_CONFIG_FILE} (any conda env's python3 works)"
   exit 1
 fi
 ok "$("$PY" -V 2>&1) at $PY"
 case "$PY" in
   */envs/*|*conda*|*mamba*|*miniforge*)
     warn "this python lives in a conda install: if that env is removed, brain stops starting."
-    warn "set BRAIN_PYTHON=/usr/bin/python3 and re-run to avoid that, if the system one is 3.6+" ;;
+    warn "set brain_python: /usr/bin/python3 in config.yaml and re-run, if the system one is 3.6+" ;;
 esac
 if "$PY" -c 'import sqlite3; c=sqlite3.connect(":memory:"); c.execute("create virtual table t using fts5(x)")' 2>/dev/null; then
   ok "SQLite FTS5 available (ranked full-text search)"
@@ -122,13 +139,15 @@ for b in "$SKILLS_DIR"/*.bak-*; do [[ -d "$b" ]] && backup "$b"; done
 # --------------------------------------------------------------------------- kilo config
 say "Registering the MCP server in Kilo's global config ($CFG_DIR)"
 do_ mkdir -p "$CFG_DIR"
-CFG_OUT=$(DRY="$DRY" CFG_DIR="$CFG_DIR" SERVER="$SERVER" PY="$PY" TS="$TS" "$PY" - <<'PYEOF'
+CFG_OUT=$(DRY="$DRY" CFG_DIR="$CFG_DIR" SERVER="$SERVER" PY="$PY" TS="$TS" BRAIN_DB_CFG="${BRAIN_DB}" "$PY" - <<'PYEOF'
 import json, os, re, shutil, sys
 cfg_dir, server, py, ts = os.environ["CFG_DIR"], os.environ["SERVER"], os.environ["PY"], os.environ["TS"]
 dry = os.environ["DRY"] == "1"
 
 entry = {"type": "local", "command": [py, server], "enabled": True,
          "environment": {"BRAIN_AGENT": "kilo"}, "timeout": 10000}
+if os.environ.get("BRAIN_DB_CFG"):
+    entry["environment"]["BRAIN_DB"] = os.environ["BRAIN_DB_CFG"]
 perms = {"brain_context": "allow", "brain_search": "allow", "brain_list": "allow",
          "brain_save": "allow", "brain_update": "allow", "brain_log_session": "allow",
          "brain_forget": "ask"}
@@ -172,33 +191,65 @@ def strip_jsonc(text):
         out.append(c); i += 1
     return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
 
-def find_top_level_object(text, key):
-    """Index of the '{' that opens top-level `key`'s object value, or None. Skips strings/comments."""
-    i, n, depth = 0, len(text), 0
+def _skip(text, i):
+    """Skip whitespace and comments from i; return the next significant index."""
+    n = len(text)
     while i < n:
+        if text[i] in " \t\r\n": i += 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i); i = n if j < 0 else j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2); i = n if j < 0 else j + 2
+        else: break
+    return i
+
+def _string_end(text, i):
+    """i at an opening quote; return the index of the closing quote."""
+    j = i + 1
+    while j < len(text) and text[j] != '"':
+        j += 2 if text[j] == "\\" else 1
+    return j
+
+def _close(text, i):
+    """i at '{' or '['; return the index of its matching close (strings/comments skipped)."""
+    depth, n = 0, len(text)
+    while i < n:
+        i2 = _skip(text, i)
+        if i2 != i: i = i2; continue
         c = text[i]
-        if text.startswith("//", i):
-            j = text.find("\n", i); i = n if j < 0 else j; continue
-        if text.startswith("/*", i):
-            j = text.find("*/", i + 2); i = n if j < 0 else j + 2; continue
-        if c == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            token = text[i + 1:j]
-            i = j + 1
-            if depth == 1 and token == key:
-                k = i
-                while k < n and text[k] in " \t\r\n": k += 1
-                if k < n and text[k] == ":":
-                    k += 1
-                    while k < n and text[k] in " \t\r\n": k += 1
-                    if k < n and text[k] == "{": return k
-            continue
+        if c == '"': i = _string_end(text, i) + 1; continue
         if c in "{[": depth += 1
-        elif c in "}]": depth -= 1
+        elif c in "}]":
+            depth -= 1
+            if depth == 0: return i
         i += 1
     return None
+
+def find_value_span(text, path):
+    """(start, end) of the OBJECT value at key path, e.g. ["mcp", "brain"]; end is
+    the closing brace's index. None if absent or not an object. Comments are skipped."""
+    keys, i, n = [], 0, len(text)          # keys: path of the object we are inside
+    while i < n:
+        i2 = _skip(text, i)
+        if i2 != i: i = i2; continue
+        c = text[i]
+        if c == '"':
+            j = _string_end(text, i)
+            token, k = text[i + 1:j], _skip(text, j + 1)
+            if k < n and text[k] == ":":
+                v = _skip(text, k + 1)
+                if v < n and text[v] == "{":
+                    if keys[1:] + [token] == path:
+                        return v, _close(text, v)
+                    keys.append(token); i = v + 1; continue
+            i = j + 1; continue
+        if c in "{[": keys.append(None)
+        elif c in "}]" and keys: keys.pop()
+        i += 1
+    return None
+
+def indent_json(obj, pad):
+    return json.dumps(obj, indent=2).replace("\n", "\n" + pad)
 
 def snippet(with_perm=True):
     d = {"mcp": {"brain": entry}}
@@ -230,7 +281,9 @@ except ValueError as e:
     sys.exit(0)
 
 mcp = data.get("mcp")
-if isinstance(mcp, dict) and isinstance(mcp.get("brain"), dict) and mcp["brain"].get("command") == entry["command"]:
+if (isinstance(mcp, dict) and isinstance(mcp.get("brain"), dict)
+        and mcp["brain"].get("command") == entry["command"]
+        and (mcp["brain"].get("environment") or {}).get("BRAIN_DB") == entry["environment"].get("BRAIN_DB")):
     print("OK already registered in " + target); sys.exit(0)
 
 has_comments = raw != strip_jsonc(raw) or target.endswith(".jsonc")
@@ -245,38 +298,58 @@ if not has_comments:
     write(target, json.dumps(data, indent=2) + "\n")
     print("OK updated %s (backup: %s.bak-%s)" % (target, os.path.basename(target), ts)); sys.exit(0)
 
-# JSONC with comments: insert text after the top-level "{" so comments survive.
-# Only safe when there is no existing top-level "mcp" key (a second one would win
-# and silently drop the user's other servers).
-if mcp is not None:
-    print("MANUAL %s already has an \"mcp\" section; add this inside it:\n  \"brain\": %s,\n"
-          "and these under \"permission\":\n%s" % (target, json.dumps(entry, indent=2).replace("\n", "\n  "), perm_lines()))
-    sys.exit(0)
+# JSONC with comments: edit the text in place so comments survive. Every edit is
+# validated by re-parsing; on any doubt nothing is written.
+new, action = raw, "added brain to"
 brace = next((i for i, c, code in scan(raw) if code and c == "{"), None)
 if brace is None:
     print("MANUAL could not find the opening { in %s. Add:\n%s" % (target, snippet())); sys.exit(0)
-block = '\n  // brain: shared long-term memory MCP (kilo-agent-kit)\n  "mcp": ' + \
-        json.dumps({"brain": entry}, indent=2).replace("\n", "\n  ") + ","
-if perm is None:
-    block += '\n  "permission": ' + json.dumps(perms, indent=2).replace("\n", "\n  ") + ","
-new = raw[:brace + 1] + block + raw[brace + 1:]
-# Existing "permission" object: add the missing brain_* keys at its start. Order
-# does not matter for exact tool names (only overlapping patterns are order-sensitive).
+if mcp is None:
+    block = '\n  // brain: shared long-term memory MCP (Agentic-ARC agent kit)\n  "mcp": ' + \
+            indent_json({"brain": entry}, "  ") + ","
+    new = new[:brace + 1] + block + new[brace + 1:]
+elif isinstance(mcp, dict):
+    bspan = find_value_span(new, ["mcp", "brain"])
+    if bspan and bspan[1] is not None:                 # replace the existing brain entry
+        new = new[:bspan[0]] + indent_json(entry, "    ") + new[bspan[1] + 1:]
+        action = "updated brain in"
+    elif "brain" in mcp:
+        print("MANUAL %s has an \"mcp.brain\" entry that is not an object; replace it with:\n%s"
+              % (target, indent_json(entry, "  "))); sys.exit(0)
+    else:                                              # add beside the user's other servers
+        mspan = find_value_span(new, ["mcp"])
+        if not mspan:
+            print("MANUAL could not locate \"mcp\" in %s. Add inside it:\n  \"brain\": %s,"
+                  % (target, indent_json(entry, "  "))); sys.exit(0)
+        new = new[:mspan[0] + 1] + '\n    // brain: shared long-term memory (Agentic-ARC agent kit)\n    "brain": ' + \
+              indent_json(entry, "    ") + "," + new[mspan[0] + 1:]
+else:
+    print("MANUAL \"mcp\" in %s is not an object; nothing changed." % target); sys.exit(0)
+
 perm_note = ""
-if isinstance(perm, dict):
+if perm is None:
+    brace = next((i for i, c, code in scan(new) if code and c == "{"), None)
+    new = new[:brace + 1] + '\n  "permission": ' + indent_json(perms, "  ") + "," + new[brace + 1:]
+elif isinstance(perm, dict):
+    # Add only the missing brain_* keys, at the start of the block. Order does not
+    # matter for exact tool names (only overlapping patterns are order-sensitive).
     missing = [k for k in perms if k not in perm]
     if missing:
-        at = find_top_level_object(new, "permission")
-        if at is None:
+        pspan = find_value_span(new, ["permission"])
+        if not pspan:
             perm_note = "\nNOTE add these to your \"permission\" block so memory tools don't prompt:\n" + perm_lines()
         else:
             lines = "".join('\n    "%s": "%s",' % (k, perms[k]) for k in missing)
-            new = new[:at + 1] + "\n    // brain memory tools (kilo-agent-kit)" + lines + new[at + 1:]
-elif perm is not None:
+            new = new[:pspan[0] + 1] + "\n    // brain memory tools (Agentic-ARC agent kit)" + lines + new[pspan[0] + 1:]
+else:
     perm_note = "\nNOTE top-level \"permission\" is %r, so brain_* entries were not added (Kilo will prompt)." % (perm,)
+
 try:
     check = json.loads(strip_jsonc(new))
-    assert check["mcp"]["brain"]["command"] == entry["command"]
+    assert check["mcp"]["brain"] == entry, "brain entry not as intended"
+    for k, v in (mcp or {}).items():
+        if k != "brain":
+            assert check["mcp"][k] == v, "mcp server %s changed" % k
     if isinstance(perm, dict):
         for k, v in perm.items():
             assert check["permission"][k] == v, "existing permission %s changed" % k
@@ -290,8 +363,8 @@ except Exception as e:
     sys.exit(0)
 if not dry: shutil.copy2(target, target + ".bak-" + ts)
 write(target, new)
-print("OK added brain to %s, comments preserved (backup: %s.bak-%s)%s"
-      % (target, os.path.basename(target), ts, perm_note))
+print("OK %s %s, comments preserved (backup: %s.bak-%s)%s"
+      % (action, target, os.path.basename(target), ts, perm_note))
 PYEOF
 )
 while IFS= read -r line; do
@@ -307,9 +380,9 @@ done <<< "$CFG_OUT"
 say "Agent instructions -> $CFG_DIR/AGENTS.md"
 AG="$CFG_DIR/AGENTS.md"
 if [[ "$DRY" == 1 ]]; then
-  echo "  [dry-run] would insert/refresh the kilo-agent-kit block in $AG"
+  echo "  [check] would insert/refresh the agent-kit block in $AG"
 else
-  AG="$AG" BLOCK="$KIT_DIR/config/AGENTS.global.md" TS="$TS" "$PY" - <<'PYEOF'
+  AG="$AG" BLOCK="$KIT_DIR/AGENTS.global.md" TS="$TS" "$PY" - <<'PYEOF'
 import io, os, re, shutil
 ag = os.environ["AG"]
 block = io.open(os.environ["BLOCK"], encoding="utf-8").read().strip() + "\n"
@@ -339,14 +412,14 @@ fi
 
 say "Done"
 cat <<EOF
-  Skills:      $SKILLS_DIR/  ($(echo $SKILLS | wc -w) skills)
-  MCP server:  $SERVER  (Kilo name "brain", run by $PY)
-  Memory DB:   ${BRAIN_DB:-$HOME/.local/share/kilo-brain/brain.db}
+  Skills:      ${SKILLS_DIR}/  ($(echo $SKILLS | wc -w) skills)
+  MCP server:  ${SERVER}  (Kilo name "brain", run by ${PY})
+  Memory DB:   ${BRAIN_DB:-${AA_HOME}/.local/share/kilo-brain/brain.db}
 
-Next:
-  1. Restart Kilo (or /reload). In the TUI, /mcps should list "brain". CLI: kilo mcp list
-  2. Ask Kilo: "What skills do you have?" - all $(echo $SKILLS | wc -w) should be listed.
+Next (README, setup step 7):
+  1. Start a session: SCRIPTS/start_ai_session.sh   (already running? /reload in Kilo)
+  2. Check: kilo mcp list   -> brain connected;   ask Kilo "What skills do you have?"
   3. Seed cluster memory once: "Use the hpc-environment skill and save what you find."
-  4. In each project: "Use project-onboarding on this repo."
-  5. Inspect memory any time: $PY $SERVER --cli context
+  4. In each project: "Use project-onboarding on this repo." (then restart the session)
+  Inspect memory any time:  ${PY} ${SERVER} --cli context
 EOF

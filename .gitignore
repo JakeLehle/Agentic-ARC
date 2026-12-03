@@ -1,0 +1,10 @@
+# Python bytecode (e.g. from running KILO/mcp/brain/brain_server.py in place)
+__pycache__/
+*.py[cod]
+
+# Backups made by hand or by scripts
+*.bak
+*.bak-*
+
+# Release archives: the repo itself is the distribution
+*.tar.gz

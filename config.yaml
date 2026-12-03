@@ -1,7 +1,7 @@
 # =============================================================================
 # Agentic ARC — configuration
 #
-# Both scripts in SCRIPTS/ read this file. Edit here rather than in the scripts.
+# Every script in SCRIPTS/ reads this file. Edit here rather than in the scripts.
 #
 # FORMAT: a deliberately flat subset of YAML.
 #   key: value          a scalar
@@ -37,7 +37,7 @@ vsix_dir: $HOME/vsix
 # Kilo
 # -----------------------------------------------------------------------------
 
-# Conda environment the session runs in — create it from environment.yml. It
+# Conda environment the session runs in — create it from ENV/agentic-arc.yml. It
 # provides Ollama (CUDA 12.9 build), Node 18+ (MCP servers need it; Arc's
 # /usr/bin/node is v10) and, once npm-installed, the kilo CLI. The script
 # activates it before launching anything, so Ollama, VS Code, kilo remote and
@@ -167,6 +167,32 @@ ollama_env_flash_attention: 1
 # ollama_env_sched_spread: 1        # spread layers across all GPUs
 # ollama_env_max_loaded_models: 2   # keep two models resident
 # ollama_env_debug: 1               # verbose server logging
+
+
+# -----------------------------------------------------------------------------
+# Agent kit — skills + "brain" long-term memory (KILO/ in this repo)
+# -----------------------------------------------------------------------------
+# Installed by SCRIPTS/install_kilo_kit.sh; start_ai_session.sh reports whether
+# the installed copy matches this repo. Leave these commented to use the
+# defaults. A variable already set in the environment (KILO_CONFIG_DIR,
+# KILO_SKILLS_DIR, BRAIN_PYTHON, BRAIN_DB) wins over these.
+
+# Kilo's global config dir: kilo.jsonc and AGENTS.md live here.
+# kilo_config_dir: $HOME/.config/kilo
+
+# Global skills dir Kilo scans. Every folder in it is loaded as a skill.
+# kilo_skills_dir: $HOME/.kilo/skills
+
+# Python that runs the brain MCP server. Unset: /usr/bin/python3 when it is
+# 3.6+ (RHEL 8 ships 3.6), which outlives any conda env. The server is a single
+# stdlib-only file, so any python3 works — but if you point this at a conda
+# env and later remove that env, the memory server stops starting.
+# brain_python: /usr/bin/python3
+
+# Memory database. Home is shared storage, so one database serves every node.
+# On network filesystems (NFS, GPFS, Lustre) the server switches SQLite to
+# rollback journaling automatically — WAL mode is unsafe across nodes.
+# brain_db: $HOME/.local/share/kilo-brain/brain.db
 
 
 # -----------------------------------------------------------------------------
