@@ -21,6 +21,10 @@ unpublished work.
   fast helper — with long contexts sized to fit the V100s
 - Kilo Code running on that node — in VS Code, and as a background `kilo remote` process
   the Kilo phone app can start sessions on
+- Agents that know how to work here: skills for conda envs, Snakemake pipelines, SLURM
+  jobs, testing and debugging, and the cluster's guardrails
+- Long-term memory shared by every agent, project and node, so what one session learns
+  (a partition limit, a conda fix, a pipeline gotcha) isn't relearned by the next
 - One command (or no command, with autostart) to bring the whole session up
 - One file, `config.yaml`, that configures everything
 
@@ -75,15 +79,23 @@ every node:
 cd ~
 git clone https://github.com/JakeLehle/Agentic-ARC.git Agentic-ARC
 cd Agentic-ARC
-chmod +x SCRIPTS/*.sh
+chmod +x SCRIPTS/*.sh KILO/skills/*/scripts/*.sh
 ```
+
+What's in it:
+
+- `SCRIPTS/` runs the session: Ollama, `kilo remote` and VS Code. It also installs the agent kit.
+- `KILO/` is what gets installed **into** Kilo: an example config, the skills, the `brain`
+  memory server, and global agent instructions.
+- `ENV/` holds the conda environments.
+- `config.yaml` configures all of it.
 
 Then set your paths in `config.yaml`:
 
 ```yaml
 project_root: /work/$USER/my-project     # where VS Code opens
 kilo_remote_dir: /work/$USER             # folder holding all your projects
-conda_env: agentic-arc                   # env from environment.yml (setup step 2)
+conda_env: agentic-arc                   # env from ENV/agentic-arc.yml (setup step 2)
 ```
 
 `$USER`, `$HOME` and a leading `~/` are expanded.
@@ -128,7 +140,7 @@ echo $CUDA_VISIBLE_DEVICES      # e.g. 0,1
 ### 2. Create the `agentic-arc` environment — once
 
 Everything the session runs on comes from one conda environment, defined in
-`environment.yml`: a GPU build of Ollama new enough for current models, the CUDA 12.9
+`ENV/agentic-arc.yml`: a GPU build of Ollama new enough for current models, the CUDA 12.9
 libraries it loads, and Node.js for Kilo. Keeping it separate from your analysis
 environments matters — inside a large environment the solver can quietly pick an old
 Ollama, or the CPU-only build, to satisfy other packages.
@@ -136,7 +148,7 @@ Ollama, or the CPU-only build, to satisfy other packages.
 Create it on a GPU node, so conda can see the NVIDIA driver:
 
 ```bash
-conda env create -f ~/Agentic-ARC/environment.yml
+conda env create -f ~/Agentic-ARC/ENV/agentic-arc.yml
 conda activate agentic-arc
 npm install -g @kilocode/cli        # the Kilo CLI, into this env
 kilo --version                      # 7.4.2 or newer
@@ -189,11 +201,11 @@ Run `start_ai_session.sh --headless` and check two lines of its output:
   `--stop`, then start again.
 - `ollama ps` shows `100% GPU`. `100% CPU` means a CPU-only build got installed.
 
-Not using conda? `SCRIPTS/install_ollama.sh` installs the official Linux build into
-`/work` without root; point `ollama_bin` at the path it prints. Current builds still run
-on V100s: CUDA 13 dropped Volta, but Ollama ships a CUDA 12 runner alongside it and falls
-back to it on its own. Either way, the NVIDIA driver must be 550 or newer — check the
-header of `nvidia-smi`.
+Not using conda? Unpack the official Linux release of Ollama into `/work` (no root
+needed) and point `ollama_bin` at its `bin/ollama`. Current builds still run on V100s:
+CUDA 13 dropped Volta, but Ollama ships a CUDA 12 runner alongside it and falls back to it
+on its own. Either way, the NVIDIA driver must be 550 or newer — check the header of
+`nvidia-smi`.
 
 Pull the models (see [Models](#models) for why these):
 
@@ -212,7 +224,7 @@ they are registered there. Start from the example in this repo:
 
 ```bash
 mkdir -p ~/.config/kilo
-cp ~/Agentic-ARC/examples/kilo.jsonc ~/.config/kilo/kilo.jsonc   # or merge by hand
+cp ~/Agentic-ARC/KILO/kilo.example.jsonc ~/.config/kilo/kilo.jsonc   # or merge by hand
 ```
 
 It routes Kilo's roles to two local tiers — the workhorse for coding and planning, the
@@ -240,7 +252,30 @@ your node.
 launches a headless Chromium, which needs system libraries Arc's nodes may not have, and
 its tool definitions take a large bite out of the context.
 
-### 6. Start a session — every time
+### 6. Install the agent kit — once, and after each `git pull`
+
+```bash
+~/Agentic-ARC/SCRIPTS/install_kilo_kit.sh
+```
+
+This gives the agent its skills and long-term memory (see
+[Skills and long-term memory](#skills-and-long-term-memory)):
+
+- copies the skills in `KILO/skills/` to `~/.kilo/skills/`
+- installs the `brain` memory server to `~/.kilo/mcp/brain/` and registers it in
+  `~/.config/kilo/kilo.jsonc`. It edits the file in place, so **your comments survive**.
+  The original is backed up first, and if the edited file doesn't validate, nothing is written.
+- adds the `brain_*` tools to your `permission` block, so routine memory saves don't stop
+  for approval
+- adds the instructions in `KILO/AGENTS.global.md` to `~/.config/kilo/AGENTS.md`, which
+  every session reads
+
+Run it after step 5, so there is a `kilo.jsonc` to add to. It's idempotent, and `--check`
+reports what would change without changing anything. It runs anywhere: no GPU needed, and
+no conda env needs to be active. The memory server is a single standard-library Python file,
+run by the system `/usr/bin/python3`, so rebuilding conda envs can't break it.
+
+### 7. Start a session — every time
 
 ```bash
 ~/Agentic-ARC/SCRIPTS/start_ai_session.sh
@@ -255,6 +290,8 @@ This:
   version
 - creates any missing context-length variants
 - preloads the models in `preload_models` so your first request isn't slow
+- reports whether the agent kit is installed and matches this checkout (after a `git pull`,
+  it tells you to re-run `install_kilo_kit.sh`), and how many memories `brain` holds
 - starts `kilo remote` in a second `screen` session, so your phone can reach the node
 - launches VS Code on your project root
 
@@ -269,10 +306,21 @@ start_ai_session.sh qwen3-coder-next-256k   # preload only this model
 ```
 
 **Smoke test:** in the Kilo panel, ask the agent to run `hostname`. It should return your
-compute node's name, confirming its terminal tool calling executes on the node.
+compute node's name, confirming its terminal tool calling executes on the node. Then:
+
+- `kilo mcp list` (or `/mcps` in the TUI) shows `brain` connected
+- ask *"What skills do you have?"* All the skills in `KILO/skills/` should be listed.
+
+**First session ever:** ask *"Use the hpc-environment skill and save what you find."* The
+agent surveys your partitions, storage, quotas, modules and conda envs without changing
+anything, and saves the facts to long-term memory, so later sessions start informed.
 
 **Before opening a real project,** exclude large data directories from Kilo's codebase
 indexing. Pointing an indexer at multi-gigabyte data files on shared storage will hang it.
+The first time you work in a project, ask *"Use project-onboarding on this repo."* It
+creates the resumable-session files described in
+[Making sessions resumable](#making-sessions-resumable), including a "Don't read" list for
+those directories.
 
 ---
 
@@ -330,7 +378,7 @@ to Kilo through GitHub or Google, enable two-factor authentication on that accou
 
 ## Configuration
 
-Everything lives in `config.yaml` at the repo root. Both scripts read it, so there are no
+Everything lives in `config.yaml` at the repo root. All three scripts read it, so there are no
 settings duplicated in code.
 
 The format is a deliberately flat subset of YAML:
@@ -351,7 +399,7 @@ The Kilo-related keys:
 
 | Key | Default | Purpose |
 |---|---|---|
-| `conda_env` | `agentic-arc` | Env from `environment.yml`: Ollama, Node, the kilo CLI |
+| `conda_env` | `agentic-arc` | Env from `ENV/agentic-arc.yml`: Ollama, Node, the kilo CLI |
 | `conda_base` | auto | Where conda lives; set it if autostart cannot find conda |
 | `kilo_remote` | `true` | Start `kilo remote` with the session |
 | `kilo_remote_dir` | `/work/$USER` | Launch folder; phone sessions must be inside it |
@@ -367,8 +415,19 @@ And the model-related keys:
 | `model_variants` | `<variant> <base> <context>` lines; created at startup |
 | `preload_models` | Loaded at startup, each onto its own GPU where they fit |
 
+The agent-kit keys (all optional; commented out in `config.yaml`). As with `ollama_env_*`,
+an environment variable that is already set wins:
+
+| Key | Default | Purpose |
+|---|---|---|
+| `kilo_config_dir` | `~/.config/kilo` | Where `kilo.jsonc` and the global `AGENTS.md` live (`KILO_CONFIG_DIR`) |
+| `kilo_skills_dir` | `~/.kilo/skills` | Global skills dir Kilo scans (`KILO_SKILLS_DIR`) |
+| `brain_python` | `/usr/bin/python3` if 3.6+ | Python that runs the memory server (`BRAIN_PYTHON`) |
+| `brain_db` | `~/.local/share/kilo-brain/brain.db` | Memory database; home is shared, so one serves every node (`BRAIN_DB`) |
+
 Kilo's own settings — model, providers, permissions, MCP servers — live in
 `~/.config/kilo/kilo.jsonc` (global) and `.kilo/kilo.jsonc` (per project), not here.
+`KILO/kilo.example.jsonc` is the starting point for the global one.
 
 ### Adding Ollama settings
 
@@ -523,7 +582,14 @@ Work with it instead:
 ## Making sessions resumable
 
 Since any session can end, the goal is that picking up again costs minutes rather than
-re-explaining your whole project.
+re-explaining your whole project. Two layers do this:
+
+| Layer | Holds | Lives in | Survives |
+|---|---|---|---|
+| **Project memory bank** | this project's rules, task list, progress, decisions | plain markdown in the repo, committed | anything git survives |
+| **`brain`** | what helps *any* project: cluster facts, conda fixes, pipeline gotchas, your preferences | `~/.local/share/kilo-brain/brain.db` (home is shared) | node changes, new projects |
+
+### The project memory bank
 
 Keep working state in plain markdown **in your repo**, on the cluster filesystem, and
 commit it. No servers, nothing to break, and it survives landing on a different node.
@@ -539,26 +605,22 @@ your-project/
     └── decisions.md         # settled questions, so they aren't relitigated
 ```
 
-An `AGENTS.md` worth copying:
+You don't need to write these by hand. In a new project, ask the agent: *"Use
+project-onboarding on this repo."* It reads the repo (README, envs, CLI, Snakefile) without
+opening data files, creates whichever of these files are missing (it never overwrites), and
+fills in `AGENTS.md`: current state, how to run and test, conda env names, and a "Don't read"
+list of data and results directories. The scaffold script also works on its own:
 
-```markdown
-# Project: <name>
-
-## Current state
-<architecture in three or four sentences>
-
-## How to work here
-- Work through TASKS.md top to bottom; tick items off as they are done
-- Run the tests after every change; a task is done when they pass
-- Surgical edits only — no full-file rewrites unless asked
-- At the end of a session, append what changed to memory-bank/progress.md and commit
-
-## Don't read
-data/raw/, results/, logs/
+```bash
+bash ~/.kilo/skills/project-onboarding/scripts/init_project_memory.sh /work/$USER/my-project
+bash ~/.kilo/skills/project-onboarding/scripts/init_project_memory.sh --check .   # report only
 ```
 
-Project permissions in `.kilo/kilo.jsonc`. Each tool is `allow`, `ask`, or `deny`; when
-several patterns match, the **later** one wins, so put the catch-all first:
+The `.kilo/kilo.jsonc` it writes uses Kilo's permission rules. Each tool is `allow`, `ask` or
+`deny`, and when several patterns match, the **later** one wins, so the catch-all comes first.
+Read-only inspection, dry runs (`snakemake -n`, `--lint`), `squeue`/`sacct` and local commits
+are allowed. Everything else asks. These are denied: `rm -rf`, force pushes, `git reset --hard`,
+`pip install --user`, `conda env remove`, and installs into `base` or `agentic-arc`:
 
 ```jsonc
 {
@@ -567,13 +629,12 @@ several patterns match, the **later** one wins, so put the catch-all first:
     "edit": "allow",
     "bash": {
       "*": "ask",
-      "pytest*": "allow",
-      "git status*": "allow",
-      "git diff*": "allow",
-      "git add*": "allow",
+      "snakemake -n*": "allow",
+      "squeue*": "allow",
       "git commit*": "allow",
       "rm -rf*": "deny",
-      "git push --force*": "deny"
+      "conda install -n agentic-arc*": "deny"
+      // ... full list in the generated file
     }
   }
 }
@@ -582,15 +643,82 @@ several patterns match, the **later** one wins, so put the catch-all first:
 Kilo caches project config when it first opens a workspace — restart the session after
 editing it.
 
-Two habits make this work:
+### Two habits make this work
 
-1. **End each session** by asking the agent to append what changed to `progress.md`.
-   Thirty seconds, and it's what makes tomorrow's session start informed.
-2. **Commit and push before your walltime expires.** Every time.
+1. **End each session** by asking the agent to run its `session-handoff` skill. It ticks off
+   `TASKS.md`, appends to `progress.md` (what changed, what was verified, what's open, what's next),
+   records decisions, commits the specific files it changed, saves new cross-project facts to
+   `brain`, and lists any SLURM jobs still running. The agent also checks walltime and does this
+   on its own when under 20 minutes remain.
+2. **Push before your walltime expires.** Every time. Agents commit, but push only where a
+   project's `AGENTS.md` says they may.
 
-For retrieving knowledge *across* many projects, a vector store with local embeddings
-(`nomic-embed-text` runs on the node) is the right tool — but get the markdown layer
-working first. It solves most of the problem with none of the operational cost.
+---
+
+## Skills and long-term memory
+
+`SCRIPTS/install_kilo_kit.sh` (setup step 6) installs everything in `KILO/`. The agent sees
+each skill's one-line description and loads the full instructions only when a task matches.
+You can also name a skill directly: *"use the test-pipeline skill"*.
+
+### Skills
+
+| Skill | The agent uses it to |
+|---|---|
+| `long-term-memory` | load `brain` at the start of every task, save durable facts, keep them current |
+| `session-handoff` | close out a session: memory bank, commit, `brain` log; triggered by low walltime |
+| `project-onboarding` | orient in a new repo and scaffold its memory bank |
+| `hpc-environment` | survey the allocation read-only: job, walltime, partitions, quotas, modules, conda |
+| `safe-cluster-work` | guardrails before deleting, touching data or envs, `scancel`, or pushing |
+| `conda-envs` | build, verify and repair envs, including per-rule Snakemake envs |
+| `snakemake-pipelines` | follow the click CLI + Snakemake layout; Snakemake 7 vs 8; pipeline hand-offs |
+| `test-pipeline` | verify in tiers: static checks, lint and dry run, tiny data, then `sbatch` |
+| `debug-pipeline` | find the right log, reproduce inside the rule's env, match symptom to fix |
+| `slurm-jobs` | send long or heavy work to `sbatch` instead of the interactive session |
+| `house-style` | write code and READMEs the way your existing projects do |
+
+They are written for this setup:
+
+- **Local models.** Each skill is a short checklist of about 700 tokens. Listing all of them
+  costs about 1K tokens of a 64K-128K context.
+- **The idle-GPU policy.** Long builds and pipeline runs go to `sbatch`, where they don't hold
+  the GPU node your model runs on.
+- **This environment.** No sudo or Docker; `base` and `agentic-arc` are off-limits; `/tmp` is
+  node-local; never `cat` FASTQ/BAM/h5ad files.
+
+Skills are plain Markdown in `KILO/skills/<name>/SKILL.md`. Edit them to match your work, then
+re-run the installer. A skill's `name` must stay lowercase-hyphenated and match its folder.
+
+### The `brain` memory server
+
+A local MCP server (`KILO/mcp/brain/brain_server.py`): one standard-library Python file storing
+memories in SQLite with ranked full-text search. Kilo starts it over stdio with each session.
+There's no daemon, no port and no network. Its tools are `brain_context` (a briefing at the start
+of a task), `brain_search`, `brain_save`, `brain_update`, `brain_forget` (archives;
+recoverable), `brain_list` and `brain_log_session`.
+
+- **Shared across nodes.** The database is in your home directory. On network filesystems
+  (NFS, GPFS, Lustre) the server switches SQLite from WAL to rollback journaling, because WAL's
+  shared-memory file is unsafe across nodes.
+- **No secrets.** It refuses tokens, keys, passwords and credentials in URLs, and tells the agent
+  to record where a secret lives instead.
+- **Inspect it yourself:**
+  ```bash
+  B=~/.kilo/mcp/brain/brain_server.py
+  python3 $B --cli stats                    # counts, journal mode, filesystem type
+  python3 $B --cli context my-project       # what an agent sees for that project
+  python3 $B --cli search "snakemake slurm"
+  python3 $B --cli add preference "Pin snakemake<8 until run_config is ported"
+  python3 $B --cli forget 42                # archive; `restore 42` undoes
+  python3 $B --cli export > ~/brain-$(date +%F).json
+  ```
+
+`brain` uses keyword search. Semantic retrieval with local embeddings (`nomic-embed-text` runs
+on the node) would be a later upgrade. The keyword layer covers most of the need, at no extra
+operational cost.
+
+`KILO/README.md` has the details: categories, environment variables, and what the installer
+changes and backs up.
 
 ---
 
@@ -603,7 +731,7 @@ working first. It solves most of the problem with none of the operational cost.
 | Ollama model missing from Kilo's picker | Not registered in `kilo.jsonc`, or the file has a syntax error | See setup step 5 |
 | Pull fails with `412 … requires a newer version of Ollama` | The running server is old, even if `ollama --version` shows a new client | Check the `server:` line; `--stop` and start again (setup step 4) |
 | `the running server is X, but ollama_bin is Y` | Server was started before you switched binaries | `--stop`, then start again |
-| `ollama ps` shows `100% CPU` | CPU-only Ollama build (conda-forge's default pick) | Recreate the env from `environment.yml`, which pins the `cuda_129` build |
+| `ollama ps` shows `100% CPU` | CPU-only Ollama build (conda-forge's default pick) | Recreate the env from `ENV/agentic-arc.yml`, which pins the `cuda_129` build |
 | `ollama ps` shows a CPU/GPU split | Weights + KV cache don't fit the card | Shorter-context variant, q8_0 KV cache, or a bigger partition |
 | `unknown model architecture` on preload | Server older than the model — e.g. a large env's solve picked an old Ollama | Use the `agentic-arc` env (setup step 2); check the `server:` line |
 | Workhorse keeps reloading | Two models competing for one card | On `gpu1v100`, point every Kilo role at one model |
@@ -620,6 +748,13 @@ working first. It solves most of the problem with none of the operational cost.
 | `project root does not exist` | `config.yaml` points somewhere that doesn't exist | Fix `project_root` |
 | Job rejected for CPU count | Core counts halved when hyperthreading was disabled | Check with `scontrol show partition <name>` |
 | Agent indexing hangs | Pointed at large data files | Exclude data directories from indexing |
+| `brain` missing from `kilo mcp list` | Not registered, or `kilo.jsonc` has a syntax error | Re-run `install_kilo_kit.sh`: it reports a file that doesn't parse. Then restart the session. |
+| `brain` listed but fails to start | The Python it was registered with is gone (e.g. a removed conda env) | Set `brain_python: /usr/bin/python3` in `config.yaml`, then re-run the installer |
+| Every memory save asks for approval | `brain_*` missing from your `permission` block | Re-run the installer (it adds them), or copy them from `KILO/kilo.example.jsonc` |
+| Agent says it has no skills / a skill is missing | Not installed, or the session predates the install | `install_kilo_kit.sh`, then `/reload` or a new session. `start_ai_session.sh --status` shows how many are current. |
+| `start_ai_session.sh` says skills are out of date | `git pull` updated `KILO/` | Re-run `install_kilo_kit.sh` (changed skills are backed up to `~/.kilo/backups/`) |
+| `database is locked` from `brain` | Several sessions writing at once on a slow network filesystem | Retry; check `--cli stats` shows `journal: DELETE` on network storage. Force it with `BRAIN_JOURNAL=delete`. |
+| Agent forgets context between sessions | No memory bank in the project, or the session ended without a handoff | `project-onboarding` once; `session-handoff` before walltime runs out |
 
 ### Useful commands
 
@@ -654,18 +789,25 @@ the portal built, which is the fastest way to confirm what was actually requeste
 ```
 Agentic-ARC/
 ├── README.md
-├── config.yaml                  # all settings live here
-├── environment.yml              # conda env: Ollama (CUDA 12.9), Node, zstd
-├── examples/
-│   └── kilo.jsonc               # Kilo config: Ollama provider and model tiers
-└── SCRIPTS/
-    ├── lib_config.sh            # shared config parser and output helpers
-    ├── install_ollama.sh        # one-time: a current Ollama in /work
-    ├── setup_vscode_arc.sh      # one-time: install VS Code + extensions
-    └── start_ai_session.sh      # per-session: Ollama + kilo remote + VS Code
+├── config.yaml                      # all settings live here
+├── ENV/
+│   ├── agentic-arc.yml              # session env: Ollama (CUDA 12.9), Node, zstd
+│   └── AGI.yml                      # optional agent-framework env (langchain, aider, pytorch)
+├── SCRIPTS/                         # run on the cluster
+│   ├── lib_config.sh                # shared config parser and output helpers
+│   ├── setup_vscode_arc.sh          # one-time: install VS Code + extensions
+│   ├── install_kilo_kit.sh          # one-time (+ after pulls): skills + brain into Kilo
+│   └── start_ai_session.sh          # per-session: Ollama + kilo remote + VS Code
+└── KILO/                            # installed INTO Kilo (~/.config/kilo, ~/.kilo)
+    ├── README.md                    # reference: brain tools, CLI, installer details
+    ├── kilo.example.jsonc           # global Kilo config: Ollama provider, model tiers
+    ├── AGENTS.global.md             # instructions every session reads
+    ├── mcp/brain/brain_server.py    # long-term memory MCP server (stdlib Python 3.6+)
+    └── skills/<name>/SKILL.md       # one folder per skill (some with scripts/)
 ```
 
-`lib_config.sh` is sourced by the other scripts, not run directly.
+`lib_config.sh` is sourced by the other scripts, not run directly. Edit files in `KILO/` here,
+not their installed copies: the next install replaces those (after backing them up).
 
 ---
 

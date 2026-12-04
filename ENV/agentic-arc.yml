@@ -5,7 +5,7 @@
 #
 # Create it on a GPU node, so conda can see the driver:
 #
-#   conda env create -f ~/Agentic-ARC/environment.yml
+#   conda env create -f ~/Agentic-ARC/ENV/agentic-arc.yml
 #   conda activate agentic-arc
 #   npm install -g @kilocode/cli          # optional — the Kilo CLI, into this env
 #

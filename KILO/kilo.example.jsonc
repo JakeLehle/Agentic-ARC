@@ -1,0 +1,71 @@
+// =============================================================================
+// Agentic ARC — example Kilo config: local Ollama models in two tiers
+//
+// Copy to ~/.config/kilo/kilo.jsonc (shared by the VS Code extension and the
+// CLI), or merge by hand. SCRIPTS/install_kilo_kit.sh then adds the "brain"
+// memory server to it, keeping these comments.
+//
+// What matters:
+//   - Model keys must match `ollama list` EXACTLY; "model" is "ollama/" + key.
+//     The keys below are the variants start_ai_session.sh creates from
+//     model_variants in config.yaml.
+//   - limit.context must equal the variant's context in config.yaml, so Kilo
+//     compacts before the server starts truncating.
+//   - limit.output is carved OUT of the context, not added to it.
+//   - small_model is set explicitly: unset, it can fall back to Kilo's hosted
+//     kilo-auto/small and quietly send chores off the node.
+//   - 127.0.0.1, not localhost: Node resolves localhost to ::1 first while
+//     Ollama binds IPv4 only (shows up as ECONNREFUSED).
+//   - JSONC allows comments and trailing commas, but a missing comma between
+//     keys makes the whole file invalid and Kilo silently uses defaults.
+// =============================================================================
+{
+  "$schema": "https://app.kilo.ai/config.json",
+
+  // Workhorse: Code and Plan agents, compaction.
+  "model": "ollama/qwen3.8-128k",
+
+  // Fast helper: titles, commit messages, small side tasks.
+  // On gpu1v100 (one card) point this at the workhorse too.
+  "small_model": "ollama/qwen3-coder-64k",
+
+  "provider": {
+    "ollama": {
+      "options": {
+        "baseURL": "http://127.0.0.1:11434/v1",
+      },
+      "models": {
+        "qwen3.8-128k": {
+          "name": "Qwen3.8 27B (128K, workhorse)",
+          "tool_call": true,
+          "limit": { "context": 131072, "output": 32768 },
+        },
+        "qwen3-coder-64k": {
+          "name": "Qwen3-Coder 30B-A3B (64K, fast)",
+          "tool_call": true,
+          "limit": { "context": 65536, "output": 16384 },
+        },
+        "qwen3-coder-next-256k": {
+          "name": "Qwen3-Coder-Next 80B-A3B (256K, gpu4v100)",
+          "tool_call": true,
+          "limit": { "context": 262144, "output": 32768 },
+        },
+      },
+    },
+  },
+
+  // Global permissions. Projects add their own in .kilo/kilo.jsonc (the
+  // project-onboarding skill scaffolds one). When several patterns match,
+  // the LATER one wins, so catch-alls come first.
+  "permission": {
+    // brain memory tools: routine saves must not stop for approval (an agent
+    // waiting on a phone tap looks idle to the GPU policy). Forget still asks.
+    "brain_context": "allow",
+    "brain_search": "allow",
+    "brain_list": "allow",
+    "brain_save": "allow",
+    "brain_update": "allow",
+    "brain_log_session": "allow",
+    "brain_forget": "ask",
+  },
+}

@@ -1,4 +1,4 @@
-<!-- kilo-agent-kit:begin (managed by kilo-agent-kit/install.sh, edit outside these markers) -->
+<!-- kilo-agent-kit:begin (managed by Agentic-ARC SCRIPTS/install_kilo_kit.sh from KILO/AGENTS.global.md; edit outside these markers) -->
 # Working on the cluster
 
 You run inside the user's SLURM allocation on a UTSA Arc GPU node. Their GPUs serve your model.
