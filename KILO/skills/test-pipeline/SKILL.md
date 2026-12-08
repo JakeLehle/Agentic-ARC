@@ -66,6 +66,10 @@ Pure functions (config building, pickle parsing, filename/read-type mapping, QC 
 deserve `pytest` tests in `tests/`. Offer to add them. ClusterCatcher's `pyproject` already points
 `testpaths` at `tests/`.
 
+If `test-driven-development` is installed and the project has a test suite, write the failing
+test first for new logic. `ponytail-audit` (if installed) gives a repo-wide risk ranking as an
+extra tier.
+
 ## Report
 
 | Tier | Check | Result | Evidence |
@@ -77,3 +81,6 @@ deserve `pytest` tests in `tests/`. Offer to add them. ClusterCatcher's `pyproje
 
 Then: save working test commands and the fixture location to brain (`project`), save new failures
 as `gotcha`, put open bugs in TASKS.md, and do the `session-handoff` at the end.
+
+If `verification-before-completion` is installed, apply it before any "done", "fixed" or
+"passing" claim: the evidence is the command and its output, not a summary of them.

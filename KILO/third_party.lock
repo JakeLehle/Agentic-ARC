@@ -1,0 +1,33 @@
+# =============================================================================
+# third_party.lock — every third-party source, pinned to one exact commit
+#
+# Read by SCRIPTS/lib_third_party.sh (install_kilo_kit.sh, third_party.sh,
+# install_colibri.sh). Nothing here is installed until its name is listed under
+# kilo_third_party: in config.yaml (colibri: install_colibri.sh).
+#
+# One line per source, whitespace-separated:
+#   name  url  commit  licence  kind  path [path ...]
+#
+#   commit   the FULL 40-character SHA. Never a branch: the point is that the
+#            same lock always installs the same bytes.
+#   kind     skill  each path is a skill folder (or a lone SKILL.md, installed
+#                   as a folder named after the source)
+#            app    built by its own script; the paths are informational
+#
+# Change a pin only with:  SCRIPTS/third_party.sh --bump <name> [sha]
+# which shows what the new commit changes in the installed paths first.
+# Our modifications live in KILO/patches/<name>/*.patch, never in the cache.
+# =============================================================================
+
+# Phase 1: on-demand skills, no effect on how code is written
+humanizer       https://github.com/blader/humanizer             a32f24407364c74c812b43c15926d638bee1e072  MIT  skill  SKILL.md
+diagram-design  https://github.com/cathrynlavery/diagram-design bba73a8115d619bf7b48256b1bf81d5351f26463  MIT  skill  skills/diagram-design
+
+# Phase 2: scope discipline (A/B it against house-style)
+ponytail        https://github.com/dietrichgebert/ponytail      ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10  MIT  skill  skills/ponytail skills/ponytail-review skills/ponytail-audit
+
+# Phase 3b: process skills only (no bootstrap, no brainstorming, no git workflow)
+superpowers     https://github.com/obra/superpowers             22f0b463e7a5e579904dd6211a520321035526f7  MIT  skill  skills/verification-before-completion skills/systematic-debugging skills/test-driven-development skills/requesting-code-review skills/receiving-code-review
+
+# Phase 4: inference backend, release v2.4.0 (built by SCRIPTS/install_colibri.sh)
+colibri         https://github.com/JustVugg/colibri             374ff7364f0d4b0e05225c0cda8dbeaba6766732  Apache-2.0  app  c

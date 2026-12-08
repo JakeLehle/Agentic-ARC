@@ -2,10 +2,12 @@
 # =============================================================================
 # install_kilo_kit.sh — install the agent kit into Kilo: skills + "brain" memory
 #
-# Copies KILO/skills/ into Kilo's global skills dir, installs the brain MCP
-# server (KILO/mcp/brain/), registers it in ~/.config/kilo/kilo.jsonc (comments
-# preserved, original backed up), and adds KILO/AGENTS.global.md to Kilo's
-# global AGENTS.md. Run it once after setup step 5, and again after a git pull.
+# Copies KILO/skills/ into Kilo's global skills dir, installs the third-party
+# skills selected in config.yaml (pinned in KILO/third_party.lock), installs the
+# agents in KILO/agents/, installs the brain MCP server (KILO/mcp/brain/),
+# registers it in ~/.config/kilo/kilo.jsonc (comments preserved, original backed
+# up), and adds KILO/AGENTS.global.md to Kilo's global AGENTS.md.
+# Run it once after setup step 5, and again after a git pull.
 # Idempotent — re-run any time. $HOME is shared storage, so one install serves
 # every node.
 #
@@ -28,13 +30,15 @@ REPO_DIR="$(dirname "${SCRIPT_DIR}")"
 KIT_DIR="${REPO_DIR}/KILO"
 # shellcheck source=lib_config.sh
 source "${SCRIPT_DIR}/lib_config.sh" || { echo "cannot source lib_config.sh" >&2; exit 1; }
+# shellcheck source=lib_third_party.sh
+source "${SCRIPT_DIR}/lib_third_party.sh" || { echo "cannot source lib_third_party.sh" >&2; exit 1; }
 
 DRY=0; MODE=install
 for a in "$@"; do
   case "$a" in
     --check|--dry-run) DRY=1 ;;
     --uninstall)       MODE=uninstall ;;
-    -h|--help)         sed -n '3,22p' "$0"; exit 0 ;;
+    -h|--help)         sed -n '3,23p' "$0"; exit 0 ;;
     *)                 echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -64,6 +68,14 @@ printf '  kit:       %s\n' "${KIT_DIR}"
 
 SKILLS=$(cd "$KIT_DIR/skills" && ls -d */ | tr -d '/')
 
+# Third-party skills (KILO/third_party.lock, selected by kilo_third_party: in
+# config.yaml) and our agent files are tracked in manifests, so a skill or agent
+# deselected later is removed — and only things this installer put there.
+tp_init "${REPO_DIR}" || exit 1
+TP_MANIFEST="${TP_CACHE}/installed.manifest"          # <skill dir> <source> <commit>
+AGENTS_DIR="${CFG_DIR}/agents"
+AGENTS_MANIFEST="${AA_HOME}/.kilo/agents.manifest"    # <agent file name>
+
 backup() {   # backup <path>  -> moves it under $BACKUP_DIR, keeping its name
   do_ mkdir -p "$BACKUP_DIR"
   do_ mv "$1" "$BACKUP_DIR/"
@@ -75,6 +87,18 @@ if [[ "$MODE" == uninstall ]]; then
   say "Uninstalling the agent kit"
   for s in $SKILLS; do [[ -d "$SKILLS_DIR/$s" ]] && do_ rm -rf "$SKILLS_DIR/$s" && ok "removed skill $s"; done
   [[ -d "$MCP_DIR" ]] && do_ rm -rf "$MCP_DIR" && ok "removed $MCP_DIR"
+  if [[ -r "$TP_MANIFEST" ]]; then
+    while read -r s n _; do
+      [[ -d "$SKILLS_DIR/$s" ]] && do_ rm -rf "$SKILLS_DIR/$s" && ok "removed third-party skill $s ($n)"
+    done < "$TP_MANIFEST"
+    do_ rm -f "$TP_MANIFEST"
+  fi
+  if [[ -r "$AGENTS_MANIFEST" ]]; then
+    while read -r f; do
+      [[ -f "$AGENTS_DIR/$f" ]] && do_ rm -f "$AGENTS_DIR/$f" && ok "removed agent ${f%.md}"
+    done < "$AGENTS_MANIFEST"
+    do_ rm -f "$AGENTS_MANIFEST"
+  fi
   warn "Left in place: the memory DB (~/.local/share/kilo-brain/), the 'brain' entry in"
   warn "$CFG_DIR/kilo.json(c), and the agent-kit block in $CFG_DIR/AGENTS.md."
   exit 0
@@ -135,6 +159,106 @@ for s in $SKILLS; do
 done
 # Old installs put backups inside the skills dir; move them out so Kilo stops loading them.
 for b in "$SKILLS_DIR"/*.bak-*; do [[ -d "$b" ]] && backup "$b"; done
+
+# --------------------------------------------------------------------------- third-party skills
+# Each selected source is fetched at its pinned commit (or taken from the cache),
+# staged with our KILO/patches applied, and its skill folders copied in. A source
+# that cannot be fetched keeps whatever version was installed before.
+say "Third-party skills (pinned in KILO/third_party.lock)"
+TP_WANT=()
+[[ -v CFG_KILO_THIRD_PARTY_LIST[@] ]] && TP_WANT=("${CFG_KILO_THIRD_PARTY_LIST[@]}")
+[[ ${#TP_WANT[@]} -eq 0 ]] && printf '  none selected (kilo_third_party: in config.yaml)\n'
+declare -A OURS=()
+for s in $SKILLS; do OURS[$s]=1; done
+TP_NEW="$(mktemp)"
+keep_previous() {   # carry a source's old manifest lines over (fetch/stage failed)
+  [[ -r "$TP_MANIFEST" ]] && awk -v n="$1" '$2 == n' "$TP_MANIFEST" >> "$TP_NEW"
+  return 0
+}
+for n in "${TP_WANT[@]}"; do
+  tp_load "$n" || { warn "skipping '$n'"; continue; }
+  if [[ "$TP_KIND" != skill ]]; then
+    warn "$n is kind '$TP_KIND': it has its own installer (e.g. SCRIPTS/install_colibri.sh)"
+    continue
+  fi
+  if [[ "$DRY" == 1 ]]; then
+    if tp_cached "$n"; then echo "  [check] would install $n ${TP_COMMIT:0:12} from the cache"
+    else echo "  [check] would fetch and install $n ${TP_COMMIT:0:12}"; fi
+    keep_previous "$n"; continue
+  fi
+  if ! tp_fetch "$n"; then
+    warn "$n: not updated (no network and no cached copy); keeping any installed version"
+    keep_previous "$n"; continue
+  fi
+  stage="${TP_CACHE}/.stage/$n"
+  if ! tp_stage "$n" "$stage"; then keep_previous "$n"; continue; fi
+  while read -r skill path; do
+    if [[ -n "${OURS[$skill]:-}" ]]; then
+      bad "$n: '$skill' has the same name as one of our skills; not installed"; continue
+    fi
+    src="$stage/$path"
+    if [[ "$(basename "$path")" == SKILL.md ]]; then     # a lone SKILL.md becomes a folder
+      mkdir -p "$stage/.as-dir/$skill" && cp "$src" "$stage/.as-dir/$skill/SKILL.md"
+      src="$stage/.as-dir/$skill"
+    fi
+    if [[ ! -f "$src/SKILL.md" ]]; then bad "$n: no SKILL.md in $path"; continue; fi
+    declared="$(tp_skill_name "$src/SKILL.md")"
+    if [[ "$declared" != "$skill" ]]; then
+      bad "$n: $path declares name '$declared' but installs as '$skill'; Kilo needs them equal"; continue
+    fi
+    dest="$SKILLS_DIR/$skill"
+    if [[ -d "$dest" ]] && diff -rq "$src" "$dest" >/dev/null 2>&1; then
+      ok "$skill ($n, unchanged)"
+    else
+      [[ -d "$dest" ]] && backup "$dest"
+      cp -R "$src" "$dest"
+      ok "$skill ($n ${TP_COMMIT:0:7}, $TP_LICENCE)"
+    fi
+    printf '%s %s %s\n' "$skill" "$n" "$TP_COMMIT" >> "$TP_NEW"
+  done < <(tp_skill_targets)
+  rm -rf "$stage"
+done
+# Skills we installed earlier whose source is no longer selected
+if [[ -r "$TP_MANIFEST" ]]; then
+  while read -r s n _; do
+    grep -q "^$s " "$TP_NEW" && continue
+    if [[ -d "$SKILLS_DIR/$s" ]]; then backup "$SKILLS_DIR/$s"; warn "removed $s ($n is no longer selected)"; fi
+  done < "$TP_MANIFEST"
+fi
+if [[ "$DRY" == 1 ]]; then rm -f "$TP_NEW"
+else mkdir -p "$TP_CACHE" && sort -u "$TP_NEW" > "$TP_MANIFEST" && rm -f "$TP_NEW"; fi
+
+# --------------------------------------------------------------------------- agents
+# KILO/agents/*.md -> ~/.config/kilo/agents/. phone-plan is a separate agent and
+# always safe to add. plan.md OVERRIDES Kilo's built-in Plan agent, so it is only
+# installed with kilo_plan_override: true (and removed again when that is false).
+say "Agents -> $AGENTS_DIR"
+do_ mkdir -p "$AGENTS_DIR"
+AG_NEW="$(mktemp)"
+for f in "$KIT_DIR"/agents/*.md; do
+  [[ -e "$f" ]] || continue
+  name="$(basename "$f")"; dest="$AGENTS_DIR/$name"
+  if [[ "$name" == plan.md ]] && ! aa_is_true "$(aa_cfg kilo_plan_override false)"; then
+    printf '  plan override off (kilo_plan_override: false)\n'
+    continue
+  fi
+  if [[ -f "$dest" ]] && cmp -s "$f" "$dest"; then ok "${name%.md} (unchanged)"
+  else
+    if [[ -f "$dest" ]] && ! grep -qx "$name" "$AGENTS_MANIFEST" 2>/dev/null; then
+      backup "$dest"          # someone else's file with the same name
+    fi
+    do_ cp "$f" "$dest"; ok "${name%.md}"
+  fi
+  echo "$name" >> "$AG_NEW"
+done
+if [[ -r "$AGENTS_MANIFEST" ]]; then
+  while read -r name; do
+    grep -qx "$name" "$AG_NEW" && continue
+    [[ -f "$AGENTS_DIR/$name" ]] && { do_ rm -f "$AGENTS_DIR/$name"; warn "removed agent ${name%.md} (no longer selected)"; }
+  done < "$AGENTS_MANIFEST"
+fi
+if [[ "$DRY" == 1 ]]; then rm -f "$AG_NEW"
+else mkdir -p "$(dirname "$AGENTS_MANIFEST")" && sort -u "$AG_NEW" > "$AGENTS_MANIFEST" && rm -f "$AG_NEW"; fi
 
 # --------------------------------------------------------------------------- kilo config
 say "Registering the MCP server in Kilo's global config ($CFG_DIR)"

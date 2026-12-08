@@ -11,6 +11,9 @@ Use evidence, not guesses. Read the **first** error, not the last line.
 
 `brain_search` the exact error text and the rule name. It may already be solved.
 
+If `systematic-debugging` is installed, follow its method (root cause before any fix). This
+skill adds the cluster, conda and Snakemake specifics.
+
 ## 2. Find where it failed
 
 ```bash

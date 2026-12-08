@@ -16,6 +16,9 @@
 #   start_ai_session.sh --install-autostart  run automatically on GPU desktops
 #   start_ai_session.sh --remove-autostart   undo the above
 #
+# inference_backend in config.yaml picks the model server: ollama (default) or
+# colibri (SCRIPTS/install_colibri.sh first). --stop stops either.
+#
 # All settings come from ../config.yaml. Any OLLAMA_* variable already set in
 # the environment overrides the config, so one-off changes work:
 #   OLLAMA_KEEP_ALIVE=5m start_ai_session.sh
@@ -27,8 +30,18 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
 # shellcheck source=lib_config.sh
 source "${SCRIPT_DIR}/lib_config.sh" || { echo "cannot source lib_config.sh" >&2; exit 1; }
+# shellcheck source=lib_colibri.sh
+source "${SCRIPT_DIR}/lib_colibri.sh" || { echo "cannot source lib_colibri.sh" >&2; exit 1; }
 
 aa_init "${SCRIPT_DIR}" || exit 1
+
+# Which server answers Kilo: ollama (the default) or colibri. One per node: both
+# would compete for the same GPU memory. Switch back any time in config.yaml.
+BACKEND="$(aa_cfg inference_backend ollama)"
+case "${BACKEND}" in
+    ollama|colibri) ;;
+    *) bad "inference_backend must be ollama or colibri, not '${BACKEND}'"; exit 1 ;;
+esac
 
 MODEL_OVERRIDE=''
 LAUNCH_CODE=true
@@ -47,7 +60,7 @@ while [[ $# -gt 0 ]]; do
         --autostart)         MODE=autostart; shift ;;
         --install-autostart) MODE=install-autostart; shift ;;
         --remove-autostart)  MODE=remove-autostart; shift ;;
-        -h|--help)           sed -n '3,21p' "$0"; exit 0 ;;
+        -h|--help)           sed -n '3,24p' "$0"; exit 0 ;;
         -*)                  echo "unknown option: $1" >&2; exit 2 ;;
         *)                   MODEL_OVERRIDE="$1"; shift ;;
     esac
@@ -77,6 +90,12 @@ KILO_SCREEN="$(aa_cfg kilo_screen_session kilo)"
 KILO_DIR="$(aa_cfg kilo_remote_dir "/work/${AA_USER}")"
 KILO_MIN_VERSION="7.4.2"     # first CLI whose remote sessions expose local models
 NODE_MIN_MAJOR=18            # most MCP servers, Playwright included, need this
+
+KILO_CFG_DIR="${KILO_CONFIG_DIR:-$(aa_cfg kilo_config_dir "${XDG_CONFIG_HOME:-${AA_HOME}/.config}/kilo")}"
+
+# Superpowers' optional visual-companion logo ping (only if those skills are
+# installed); Kilo, VS Code and kilo remote all inherit this.
+export SUPERPOWERS_DISABLE_TELEMETRY=1
 
 AUTOSTART_DIR="${AA_HOME}/.config/autostart"
 AUTOSTART_FILE="${AUTOSTART_DIR}/agentic-arc.desktop"
@@ -301,6 +320,10 @@ if [[ "${MODE}" == stop ]]; then
             printf '  %s: not running\n' "${name}"
         fi
     done
+    # colibri too, whatever the backend setting: a server left over from an
+    # earlier configuration would still hold GPU memory.
+    col_init "${SCRIPT_DIR}"
+    if col_select &>/dev/null; then col_stop; fi
     exit 0
 fi
 
@@ -353,9 +376,34 @@ else
 fi
 
 report_agent_kit
+if command -v python3 &>/dev/null && [[ -f "${SCRIPT_DIR}/context_budget.py" ]]; then
+    budget="$(KILO_CONFIG_DIR="${KILO_CFG_DIR}" python3 "${SCRIPT_DIR}/context_budget.py" --short \
+              --project "$(aa_cfg project_root "/work/${AA_USER}")" 2>/dev/null)"
+    [[ -n "${budget}" ]] && printf '  context:   %s\n' "${budget}"
+fi
+printf '  backend:   %s  (inference_backend in config.yaml)\n' "${BACKEND}"
 
 
 # =============================================================================
+# colibri: big MoE models with experts streamed from RAM/disk (install_colibri.sh)
+if [[ "${BACKEND}" == colibri ]]; then
+    say "colibri"
+    col_init "${SCRIPT_DIR}"
+    if ! col_select; then
+        bad "cannot start colibri on this node; set inference_backend: ollama to fall back"
+        exit 1
+    fi
+    if [[ "${MODE}" == status ]]; then
+        col_report || true
+    else
+        col_start || { bad "set inference_backend: ollama to fall back"; exit 1; }
+    fi
+    col_check_kilo "${KILO_CFG_DIR}"
+fi
+
+
+# =============================================================================
+if [[ "${BACKEND}" == ollama ]]; then       # ---- Ollama: until the matching 'fi'
 say "Ollama"
 if aa_ollama_serving; then
     ok "already serving at ${OLLAMA_URL}"
@@ -485,12 +533,15 @@ if aa_ollama_serving && [[ -v CFG_MODEL_VARIANTS_LIST[@] ]]; then
     printf '  To change a context length, give the variant a new name (e.g. -256k)\n'
     printf '  or remove the old one first: ollama rm <variant>\n'
 fi
+fi                                           # ---- end of the Ollama-only block
 
 
 # =============================================================================
 if [[ "${MODE}" == status ]]; then
-    say "Loaded models"
-    ollama ps 2>/dev/null | sed 's/^/  /' || warn "ollama ps unavailable"
+    if [[ "${BACKEND}" == ollama ]]; then
+        say "Loaded models"
+        ollama ps 2>/dev/null | sed 's/^/  /' || warn "ollama ps unavailable"
+    fi
     say "Kilo remote"
     if screen_running "${KILO_SCREEN}"; then
         ok "running (screen session '${KILO_SCREEN}', launched from ${KILO_DIR})"
@@ -503,7 +554,7 @@ fi
 
 
 # =============================================================================
-if aa_is_true "$(aa_cfg preload_model true)"; then
+if [[ "${BACKEND}" == ollama ]] && aa_is_true "$(aa_cfg preload_model true)"; then
     say "Preloading"
     # One 32 GB card holds one of these models. On a single-GPU node, loading
     # a second would evict the first, so only the first is preloaded — that
@@ -602,14 +653,22 @@ fi
 
 # =============================================================================
 say "Ready"
+if [[ "${BACKEND}" == colibri ]]; then
+    SERVED="colibri serves ${COL_MODEL_ID:-its model} at ${COL_URL:-http://127.0.0.1:8000/v1}"
+    PICK="a colibri/ model"
+else
+    SERVED="Ollama is at ${OLLAMA_URL} — use the IPv4 literal, not \"localhost\"."
+    PICK="an ollama/ model"
+fi
 cat << EOF
 
   Kilo reads its model and provider settings from ~/.config/kilo/kilo.jsonc.
-  Ollama is at ${OLLAMA_URL} — use the IPv4 literal, not "localhost".
+  ${SERVED}
 
   From your phone (Kilo app):
       new session -> pick this machine, not Cloud Agent -> a folder under
-      ${KILO_DIR} -> an ollama/ model
+      ${KILO_DIR} -> ${PICK}
+      Planning? Pick the phone-plan agent: one question card, then the plan.
 
   From VS Code: type /remote in the Kilo panel to mirror that session too.
 

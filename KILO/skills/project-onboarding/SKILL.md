@@ -44,6 +44,9 @@ Keep it under ~60 lines. Every session pays for it in context.
 
 If `CLAUDE.md` exists, reference it from `AGENTS.md` rather than duplicating it.
 
+If the project has no `eval/tasks/`, offer to add a few repeatable agent tasks:
+`~/Agentic-ARC/SCRIPTS/eval_agents.sh --init .` (see the Agentic-ARC README, "Evaluating agents").
+
 ## 5. Save to brain
 
 One `brain_save` (category `project`) each for: purpose + location; how to run it; its env name(s);

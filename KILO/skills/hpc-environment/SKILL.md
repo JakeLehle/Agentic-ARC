@@ -24,6 +24,11 @@ It reports the job, walltime, GPUs, CPUs and memory you were allotted, filesyste
 modules, conda base and envs, channel config, snakemake/sra-tools/cellranger versions, and pitfalls
 such as `~/.local` pip packages or a nearly full quota.
 
+Facts per **partition** (node RAM, GPU memory, local disk, `/work` read speed, CUDA modules)
+come from a short batch job, not this session:
+`sbatch -p <partition> ~/Agentic-ARC/SCRIPTS/survey_partition.sbatch`
+(the report lands in `~/.agentic-arc/survey/`).
+
 ## 3. Key facts to keep in mind
 
 - **Walltime**: the session dies when it ends. Check it with `squeue -h -j $SLURM_JOB_ID -o %L`

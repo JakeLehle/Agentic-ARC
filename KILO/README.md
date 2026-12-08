@@ -9,6 +9,10 @@ under setup step 6 and [Skills and long-term memory](../README.md#skills-and-lon
 | `skills/<name>/` | `~/.kilo/skills/<name>/` | `SCRIPTS/install_kilo_kit.sh` |
 | `mcp/brain/brain_server.py` | `~/.kilo/mcp/brain/brain_server.py`, registered as `mcp.brain` in `kilo.jsonc` | `install_kilo_kit.sh` |
 | `AGENTS.global.md` | a marked block in `~/.config/kilo/AGENTS.md` | `install_kilo_kit.sh` |
+| `agents/phone-plan.md` | `~/.config/kilo/agents/phone-plan.md` | `install_kilo_kit.sh` (always) |
+| `agents/plan.md` | `~/.config/kilo/agents/plan.md` (overrides the built-in Plan agent) | `install_kilo_kit.sh` with `kilo_plan_override: true` |
+| `third_party.lock` + `patches/` | selected sources' skills into `~/.kilo/skills/` | `install_kilo_kit.sh` (`kilo_third_party:` in config.yaml) |
+| `eval-template/` | a project's `eval/` | `SCRIPTS/eval_agents.sh --init <project>` |
 
 Edit files **here** and re-run the installer. Installed copies are replaced, and backed up first.
 
@@ -38,6 +42,35 @@ SCRIPTS/install_kilo_kit.sh --uninstall  # remove skills + server; keep DB and c
 Settings: the "Agent kit" section of `config.yaml` (`kilo_config_dir`, `kilo_skills_dir`,
 `brain_python`, `brain_db`). The environment variables `KILO_CONFIG_DIR`, `KILO_SKILLS_DIR`,
 `BRAIN_PYTHON` and `BRAIN_DB` win over them.
+
+## Third-party sources
+
+`third_party.lock` has one line per source: `name url commit licence kind path...`. The commit
+is always a full 40-character SHA. `kind skill` paths are skill folders; a lone `SKILL.md` is
+installed as a folder named after the source. `kind app` (colibri) is built by its own script.
+
+- **Install.** For each name under `kilo_third_party:`, the installer fetches the pinned commit
+  into the cache (or reuses it) and verifies it. It then copies the listed paths to a staging
+  folder, applies `patches/<name>/*.patch` there, checks each `SKILL.md`'s `name` matches its
+  folder, and copies the skills in.
+- **Tracking.** `~/.kilo/third_party/installed.manifest` records what came from where; a source
+  removed from the list is removed on the next run.
+- **Collisions.** A skill named like one of ours is refused.
+- **Patches.** These are unified diffs relative to the source repo's root, made with
+  `diff -u a/<path> b/<path>`. Lines before the first `---` are comments, so say why the patch
+  exists. `SCRIPTS/third_party.sh --bump` re-checks them against the new commit before changing
+  the lock.
+
+Shipped patch: `diagram-design/001-short-description.patch` shortens its ~1000-character
+description, which every session would otherwise carry.
+
+## Agents
+
+Agent files are Markdown with YAML frontmatter (`description`, `mode`, `permission`, ...). The
+body is the system prompt. `phone-plan` may read everything but edit only `.kilo/plans/*.md` and
+`TASKS.md`. It may run read-only commands, ask questions, and call `plan_exit`. Kilo injects a
+hard-coded "ask one question at a time" reminder only for an agent *named* `plan`, which is why
+the phone rules live in a separately named agent by default.
 
 ## Skills
 
