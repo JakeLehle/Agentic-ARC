@@ -66,6 +66,11 @@ and `{out}/fastq/{GSE}/{SRR}/`. ClusterCatcher reads that pickle and auto-derive
 If you change columns, keys or the directory layout on either side, update the other side and both
 READMEs, and test with a real pickle.
 
+## Diagrams
+
+For a pipeline diagram, describe the rules and edges from `snakemake --rulegraph` (DOT format)
+to `diagram-design` if it is installed. Keep the DOT file next to the diagram.
+
 ## Before you say a change is done
 
 `python -m py_compile` on the changed scripts, `snakemake --lint`, and a dry run with a real

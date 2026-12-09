@@ -1,0 +1,33 @@
+# colibri build + run environment (SCRIPTS/install_colibri.sh creates it).
+#
+# colibri itself is C and CUDA built from source; this env only supplies the
+# toolchain and a Python new enough for its setup/launcher (3.10+). It is kept
+# apart from agentic-arc so a solver change here can never touch the env Kilo
+# and Ollama run from.
+#
+# CUDA 12.x is required for V100s: CUDA 13 dropped Volta (sm_70). A100s
+# (sm_80) work with it too, so one env serves both partitions.
+#
+#   conda env create -f ~/Agentic-ARC/ENV/colibri.yml
+#   (on a node without a GPU: CONDA_OVERRIDE_CUDA=12.6 conda env create -f ...)
+#
+# If Arc offers a CUDA 12 module, colibri_cuda_module in config.yaml makes the
+# installer use it instead of the conda CUDA packages below.
+
+name: colibri
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.11
+  - make
+  - git
+  # host compilers new enough for colibri's C and accepted by CUDA 12 nvcc
+  - gcc=12.*
+  - gxx=12.*
+  # CUDA 12 toolchain: nvcc, runtime headers/libs, cuBLAS (colibri links cudart,
+  # cublas, cublasLt)
+  - cuda-version=12.6
+  - cuda-nvcc
+  - cuda-cudart-dev
+  - libcublas-dev

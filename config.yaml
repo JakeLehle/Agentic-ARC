@@ -104,6 +104,48 @@ preload_model: true
 
 
 # -----------------------------------------------------------------------------
+# Inference backend — which server answers Kilo
+# -----------------------------------------------------------------------------
+# ollama   the model tiers above (default)
+# colibri  one large MoE model whose experts stream from RAM/disk, leaving GPU
+#          memory for a long context. Install it first, on a GPU node of the
+#          partition you will use (the build is per GPU type):
+#              SCRIPTS/install_colibri.sh            (or --background; --list)
+# One backend runs at a time; switching back is just this line.
+inference_backend: ollama
+
+# Where colibri's source, per-GPU builds and settings live (shared storage).
+# colibri_dir: /work/$USER/apps/colibri
+
+# Model files (80-190 GB for the useful ones). /work, never home or /tmp.
+# colibri_models_dir: /work/$USER/colibri-models
+
+# Model id from colibri's catalog (install_colibri.sh --list shows them against
+# the node). Qwen3.8-Flash-Next: 125B MoE with tools; iq2xs = 80 GB (2-bit
+# experts), iq3 = 88 GB (3-bit, better quality where it fits).
+#   qwen38-flash-next-iq2xs | qwen38-flash-next-iq3 | qwen38-27b | qwen3-coder
+colibri_model: qwen38-flash-next-iq2xs
+
+# Context length the server starts with. 0 = colibri's automatic choice from the
+# memory it finds. The model's native limit is 262144; Kilo's limit.context for
+# the colibri model must equal what the server reports at start.
+colibri_ctx: 0
+
+# Conversations served at once, each with its own KV cache. 2 lets Kilo's side
+# calls (titles, commit messages) run beside the main turn instead of queueing,
+# at the cost of a second cache: halve colibri_ctx to keep the same memory.
+colibri_kv_slots: 1
+
+# Conda env for colibri's toolchain and launcher (ENV/colibri.yml), and an
+# optional CUDA 12 module to use instead of the env's CUDA packages.
+# colibri_conda_env: colibri
+# colibri_cuda_module: cuda/12.6
+
+# Seconds to wait for the model to load at session start.
+colibri_startup_timeout: 900
+
+
+# -----------------------------------------------------------------------------
 # Ollama service
 # -----------------------------------------------------------------------------
 
@@ -193,6 +235,26 @@ ollama_env_flash_attention: 1
 # On network filesystems (NFS, GPFS, Lustre) the server switches SQLite to
 # rollback journaling automatically — WAL mode is unsafe across nodes.
 # brain_db: $HOME/.local/share/kilo-brain/brain.db
+
+# Third-party skills to install, by name from KILO/third_party.lock, where each
+# is pinned to one exact commit. The installer fetches that commit once into
+# ~/.kilo/third_party (home is shared, so once for every node), then installs
+# from the cache, offline too. Uncomment a line and re-run install_kilo_kit.sh;
+# comment it out again and the next run removes that source's skills.
+# Phases: see the README section "Third-party skills".
+kilo_third_party:
+#  - humanizer          # phase 1: rewrite AI-sounding prose (READMEs, docs, PRs)
+#  - diagram-design     # phase 1: HTML/SVG diagrams
+#  - ponytail           # phase 2: smallest complete change; review/audit
+#  - superpowers        # phase 3b: verification, debugging, TDD, code review
+
+# Where fetched sources are cached.
+# kilo_third_party_cache: $HOME/.kilo/third_party
+
+# KILO/agents/plan.md replaces Kilo's built-in Plan agent prompt with the
+# phone-first planning rules. Off by default: the separate phone-plan agent
+# (always installed) carries the same rules without touching the built-in one.
+kilo_plan_override: false
 
 
 # -----------------------------------------------------------------------------

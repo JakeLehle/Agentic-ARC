@@ -25,6 +25,13 @@ unpublished work.
   jobs, testing and debugging, and the cluster's guardrails
 - Long-term memory shared by every agent, project and node, so what one session learns
   (a partition limit, a conda fix, a pipeline gotcha) isn't relearned by the next
+- A planning agent made for the phone: one card of questions, then a plan you can approve
+- Optional third-party skills (prose, diagrams, scope discipline, debugging and review),
+  each pinned to an exact commit so nothing changes under you
+- A repeatable evaluation of the agents on your own projects, so every change to the setup
+  is measured rather than guessed
+- Optionally, much bigger models through [colibri](https://github.com/JustVugg/colibri),
+  which keeps most of a large model in RAM and leaves GPU memory for a long context
 - One command (or no command, with autostart) to bring the whole session up
 - One file, `config.yaml`, that configures everything
 
@@ -269,6 +276,9 @@ This gives the agent its skills and long-term memory (see
   for approval
 - adds the instructions in `KILO/AGENTS.global.md` to `~/.config/kilo/AGENTS.md`, which
   every session reads
+- installs the `phone-plan` agent (see [Planning from the phone](#planning-from-the-phone))
+  and any third-party skills you selected in `config.yaml` (see
+  [Third-party skills](#third-party-skills)). Nothing third-party is selected by default.
 
 Run it after step 5, so there is a `kilo.jsonc` to add to. It's idempotent, and `--check`
 reports what would change without changing anything. It runs anywhere: no GPU needed, and
@@ -424,6 +434,27 @@ an environment variable that is already set wins:
 | `kilo_skills_dir` | `~/.kilo/skills` | Global skills dir Kilo scans (`KILO_SKILLS_DIR`) |
 | `brain_python` | `/usr/bin/python3` if 3.6+ | Python that runs the memory server (`BRAIN_PYTHON`) |
 | `brain_db` | `~/.local/share/kilo-brain/brain.db` | Memory database; home is shared, so one serves every node (`BRAIN_DB`) |
+
+Third-party skills and agents:
+
+| Key | Default | Purpose |
+|---|---|---|
+| `kilo_third_party` | empty list | Sources from `KILO/third_party.lock` to install (`humanizer`, `diagram-design`, `ponytail`, `superpowers`) |
+| `kilo_third_party_cache` | `~/.kilo/third_party` | Where pinned commits are cached (`KILO_THIRD_PARTY_CACHE`) |
+| `kilo_plan_override` | `false` | Also replace Kilo's built-in Plan agent prompt with the phone-first rules |
+
+The inference backend:
+
+| Key | Default | Purpose |
+|---|---|---|
+| `inference_backend` | `ollama` | `ollama` or `colibri`: which server answers Kilo |
+| `colibri_dir` | `/work/$USER/apps/colibri` | colibri's source, per-GPU builds and settings |
+| `colibri_models_dir` | `/work/$USER/colibri-models` | Model files (80-190 GB each) |
+| `colibri_model` | `qwen38-flash-next-iq2xs` | Model id from colibri's catalog (`install_colibri.sh --list`) |
+| `colibri_ctx` | `0` (automatic) | Context length the server starts with |
+| `colibri_kv_slots` | `1` | Conversations served at once, each with its own KV cache |
+| `colibri_conda_env` / `colibri_cuda_module` | `colibri` / unset | Toolchain: the conda env, or a CUDA 12 module instead |
+| `colibri_startup_timeout` | `900` | Seconds to wait for the model to load |
 
 Kilo's own settings — model, providers, permissions, MCP servers — live in
 `~/.config/kilo/kilo.jsonc` (global) and `.kilo/kilo.jsonc` (per project), not here.
@@ -722,6 +753,168 @@ changes and backs up.
 
 ---
 
+## Planning from the phone
+
+Kilo's built-in Plan agent explores the code, interviews you and writes a plan file, but its
+built-in rules ask **one question at a time**. From a phone that is one round trip per decision,
+and the GPU idles while the agent waits for you.
+
+The kit adds a `phone-plan` agent (`KILO/agents/phone-plan.md`, always installed). Pick it in the
+app's agent list when you want a plan. It:
+
+1. reads `brain`, the memory bank and the code first, so it never asks what the repo already says;
+2. sizes the request, and plans only the first piece of a big one;
+3. puts **every** open decision in **one** question card: up to four questions, recommended
+   answer first, and states assumptions for anything that wouldn't change the plan;
+4. plays the design back in under 250 words, with the alternatives it rejected;
+5. writes `.kilo/plans/<date>-<topic>.md` with a fixed header (Goal, Approach, Constraints,
+   Out of scope) and small tasks, each with its files and how it's verified;
+6. self-reviews, links the plan from `TASKS.md`, and asks for approval.
+
+It can read everything but only edit plan files and `TASKS.md`. The target is 2-3 phone exchanges
+per plan instead of 6-10. Count yours.
+
+`kilo_plan_override: true` applies the same rules to the built-in Plan agent too
+(`KILO/agents/plan.md`), reading its "one question at a time" as one question **card** at a time.
+Try `phone-plan` first. Use the override only if you'd rather keep a single planning agent.
+
+---
+
+## Third-party skills
+
+Some of the best agent skills are other people's projects. The kit can install them, but never
+"the latest version": every source is pinned to one exact commit in `KILO/third_party.lock`.
+
+| Source | Skills | Use | Phase |
+|---|---|---|---|
+| [humanizer](https://github.com/blader/humanizer) (MIT) | `humanizer` | rewrite AI-sounding prose in READMEs, docs, PR text | 1 |
+| [diagram-design](https://github.com/cathrynlavery/diagram-design) (MIT) | `diagram-design` | architecture and data-flow diagrams as self-contained HTML/SVG | 1 |
+| [ponytail](https://github.com/dietrichgebert/ponytail) (MIT) | `ponytail`, `ponytail-review`, `ponytail-audit` | smallest complete change; reviews that read beyond the diff | 2 |
+| [superpowers](https://github.com/obra/superpowers) (MIT) | `systematic-debugging`, `verification-before-completion`, `test-driven-development`, `requesting-code-review`, `receiving-code-review` | process discipline; **only these five**, no bootstrap, no brainstorming | 3 |
+
+Turn one on by uncommenting its line under `kilo_third_party:` in `config.yaml` and re-running
+`install_kilo_kit.sh`. Comment it out again and the next run removes its skills. Add them one
+phase at a time, and run the [evaluation](#evaluating-agents) before and after.
+
+How it works:
+
+- **Fetch once, by commit.** The installer fetches exactly the pinned commit into
+  `~/.kilo/third_party/<name>/<sha>/` and checks it got that commit. Home is shared, so it's one
+  download for every node. After that it installs from the cache, offline too.
+- **Our changes are patches, not edits.** `KILO/patches/<name>/*.patch` are applied to a copy at
+  install time. The one shipped shortens `diagram-design`'s description: upstream it lists all 54
+  diagram types, which Kilo would put in every session's prompt.
+- **Our skills come first.** A third-party skill with the same name as one of ours is refused.
+  `AGENTS.global.md` sets the order when instructions conflict: your request, then the project's
+  AGENTS.md, then cluster safety, then house style, then third-party process skills. Ponytail
+  limits scope; house style decides form, so comments and docstrings stay.
+- **Updating is deliberate:**
+  ```bash
+  ~/Agentic-ARC/SCRIPTS/third_party.sh --list                 # pins, cached, selected, installed
+  ~/Agentic-ARC/SCRIPTS/third_party.sh --bump ponytail        # to upstream HEAD (or a SHA/tag)
+  ```
+  `--bump` fetches the new commit, shows per-file changes in the installed paths (the full diff
+  is kept), checks that our patches still apply, and rewrites the lock line only when you
+  confirm. Commit the lock, then re-run the installer.
+
+`start_ai_session.sh` prints the standing context cost (skill descriptions, AGENTS.md, memory
+tools). `python3 ~/Agentic-ARC/SCRIPTS/context_budget.py` gives the per-skill breakdown. Every
+skill you add costs a little in every session, so keep only what earns it.
+
+---
+
+## Evaluating agents
+
+To know whether a skill, model or prompt change helped, run the same tasks before and after.
+Each project keeps its tasks in `eval/tasks/*.md`: a short header (`agent`, `timeout`, optional
+`setup` patch, `check` command), then the prompt as you'd type it.
+
+```bash
+~/Agentic-ARC/SCRIPTS/eval_agents.sh --init /work/$USER/my-project     # skeleton, once
+~/Agentic-ARC/SCRIPTS/eval_agents.sh --repo /work/$USER/my-project --label baseline
+sbatch -p gpu2v100 ~/Agentic-ARC/SCRIPTS/eval_job.sbatch --repo /work/$USER/my-project --label colibri-iq2
+~/Agentic-ARC/SCRIPTS/eval_agents.sh --summary /work/$USER/my-project  # compare labels
+~/Agentic-ARC/SCRIPTS/eval_agents.sh --repo /work/$USER/my-project --label baseline --only 01,06   # rerun some tasks
+```
+
+`--summary` shows each task's latest run under a label, so rerunning a few tasks with `--only` under
+the same label updates them in the comparison. `--timeline <project> <label> <task>` replays one run
+step by step (tool calls, errors, tokens), for runs that time out or go astray.
+
+The agent and the checks run with `PYTHONPATH` set to the task's worktree. Projects installed with
+`pip install -e .` would otherwise import the package from the main checkout, so the tests would
+check unchanged code instead of the agent's.
+
+- **Isolated.** Each task runs in a throwaway git worktree of HEAD. The harness removes `eval/`
+  from that worktree before the agent starts, so the agent can't read the checks or a planted
+  bug's patch.
+- **Measured.** It records whether the check passed, wall time, steps, input/output tokens, peak
+  context, which skills fired, and the lines changed (useful for the ponytail A/B), together
+  with the Kilo version, model and backend.
+  - Results: `eval/results/<label>.tsv`. Commit these.
+  - Logs and diffs: `eval/runs/` (git-ignored).
+- **Batch-friendly.** `eval_job.sbatch` brings the model server up inside a batch job (it reads
+  `inference_backend`), runs the eval and stops the server. That keeps the GPU busy, so the
+  idle policy never fires, and you don't need to keep a session open.
+
+NIH-RePORTER-Retriever is the first project with a set: planning a feature, adding a setting, a
+planted bug, tests, a README section, a diagram and a review. See its `eval/README.md`. Planning
+from the phone is judged by hand (count the exchanges); the eval checks the plan file.
+
+---
+
+## Bigger models with colibri
+
+[colibri](https://github.com/JustVugg/colibri) (Apache-2.0) is a model server like Ollama, built
+for mixture-of-experts models. Each word uses only a small part of such a model. colibri keeps
+the always-used weights and the most-used experts on the GPUs, and the rest in RAM or on disk.
+A 125B model then runs on cards that couldn't hold it, and the GPU memory it frees goes to the
+KV cache, which is what limits context length.
+
+The target is **Qwen3.8-Flash-Next** (125B MoE, with tool calling, native context 262,144
+tokens):
+
+| Build | Size | Notes |
+|---|---|---|
+| `qwen38-flash-next-iq2xs` | 80 GB | 2-bit experts; check tool-call quality |
+| `qwen38-flash-next-iq3` | 88 GB | 3-bit experts; better quality where it fits |
+
+Compare: today's 27B at 128K. colibri also runs the current models (`qwen38-27b`,
+`qwen3-coder`), which is the fair like-for-like test.
+
+**Status: wired in, not yet run on Arc.** Ollama stays the default until the steps below have
+been measured.
+
+1. **Survey the partitions** (read-only, a few minutes each). The reports land in
+   `~/.agentic-arc/survey/`; ask an agent to save their facts to `brain`.
+   ```bash
+   sbatch -p gpu2v100 ~/Agentic-ARC/SCRIPTS/survey_partition.sbatch
+   ```
+2. **Install on a GPU node of the partition you'll use.** The build is per GPU type: V100 =
+   `sm_70`, A100 = `sm_80`. V100s need CUDA 12.x, which the `colibri` conda env provides (or set
+   `colibri_cuda_module`).
+   ```bash
+   ~/Agentic-ARC/SCRIPTS/install_colibri.sh --list          # what fits this node
+   ~/Agentic-ARC/SCRIPTS/install_colibri.sh --background    # env, pinned source, build, download
+   ~/Agentic-ARC/SCRIPTS/install_colibri.sh --check         # progress / what is installed
+   ```
+   The download is 80 GB or more and resumable; it goes to `/work`, never home.
+3. **Switch:** set `inference_backend: colibri`, then run `start_ai_session.sh`. It starts
+   colibri in the background, waits for the model, and prints the model id and the context it
+   serves.
+4. **Tell Kilo:** add that id under `provider.colibri.models` in `~/.config/kilo/kilo.jsonc` (the
+   block is in `KILO/kilo.example.jsonc`). Set `limit.context` to the context reported in step 3,
+   and point `model` and `small_model` at `colibri/<id>`. The start script warns until this matches.
+5. **Measure:** run the evaluation under a new label and compare it with the Ollama baseline.
+
+On context versus side calls: colibri serves one model. Either give it the full context with
+one slot, or set `colibri_kv_slots: 2` and about half the context, so Kilo's titles and commit
+messages run beside the main turn. Pick from measurements.
+
+Back to Ollama at any time: `inference_backend: ollama`. `--stop` stops whichever server runs.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -747,6 +940,8 @@ changes and backs up.
 | `nvidia-smi` finds nothing | Non-GPU partition | Relaunch on a `gpu*` partition |
 | `project root does not exist` | `config.yaml` points somewhere that doesn't exist | Fix `project_root` |
 | Job rejected for CPU count | Core counts halved when hyperthreading was disabled | Check with `scontrol show partition <name>` |
+| `sbatch: error: The number of tasks is left blank` | Arc requires `--ntasks` and counts cores with it | Ask for cores with `-N 1 -n <cores>`, not `--cpus-per-task` alone |
+| `Agentic-ARC not found` from a batch job | sbatch runs a copy of the script, so it can't see where the repo is | Submit with the full path to the script, or `AGENTIC_ARC_DIR=/path/to/Agentic-ARC sbatch ...` |
 | Agent indexing hangs | Pointed at large data files | Exclude data directories from indexing |
 | `brain` missing from `kilo mcp list` | Not registered, or `kilo.jsonc` has a syntax error | Re-run `install_kilo_kit.sh`: it reports a file that doesn't parse. Then restart the session. |
 | `brain` listed but fails to start | The Python it was registered with is gone (e.g. a removed conda env) | Set `brain_python: /usr/bin/python3` in `config.yaml`, then re-run the installer |
@@ -755,6 +950,15 @@ changes and backs up.
 | `start_ai_session.sh` says skills are out of date | `git pull` updated `KILO/` | Re-run `install_kilo_kit.sh` (changed skills are backed up to `~/.kilo/backups/`) |
 | `database is locked` from `brain` | Several sessions writing at once on a slow network filesystem | Retry; check `--cli stats` shows `journal: DELETE` on network storage. Force it with `BRAIN_JOURNAL=delete`. |
 | Agent forgets context between sessions | No memory bank in the project, or the session ended without a handoff | `project-onboarding` once; `session-handoff` before walltime runs out |
+| `could not fetch <sha>` for a third-party source | No network to GitHub on this node, or the commit is gone upstream | Run the installer where GitHub is reachable once; the cache serves every node afterwards |
+| `patch ... no longer applies` | A bump moved upstream code our patch edits | Fix or drop the patch in `KILO/patches/<name>/`; `third_party.sh --bump` checks this before rewriting the lock |
+| A third-party skill `has the same name as one of our skills` | Name collision | Ours win by design; drop that path from the lock line |
+| Planning still asks one question at a time | Using the built-in Plan agent | Pick `phone-plan`, or set `kilo_plan_override: true` and re-run the installer |
+| `colibri is not installed for sm_70` (or `sm_80`) | Built on another GPU type | `install_colibri.sh` on a node of this partition (builds are per GPU type) |
+| `colibri did not become ready` | Model still loading, or not enough RAM/VRAM | `colibri_startup_timeout`, the log the script points to, a smaller build (`--list`); or `inference_backend: ollama` |
+| `kilo.jsonc has no entry for colibri model …` | Kilo doesn't know the served model id yet | Add it under `provider.colibri.models` (setup step 4 of the colibri section) |
+| `CUDA 13.x cannot build for V100` | Wrong toolkit on PATH | Use the `colibri` env (CUDA 12.6) or a CUDA 12 module (`colibri_cuda_module`) |
+| Eval: `uncommitted changes ... are NOT part of the eval` | Tasks run on HEAD | Commit first |
 
 ### Useful commands
 
@@ -767,6 +971,10 @@ sacctmgr show assoc user=$USER format=partition,account   # partitions you can u
 screen -r ollama                            # attach to the server log (Ctrl-A D to leave)
 screen -r kilo                              # attach to kilo remote
 ollama ps                                   # what's loaded, and until when
+SCRIPTS/third_party.sh --list               # third-party pins and what's installed
+python3 SCRIPTS/context_budget.py           # standing context cost, per skill
+SCRIPTS/install_colibri.sh --check          # colibri builds, setup, server
+SCRIPTS/eval_agents.sh --summary <project>  # compare eval runs
 ```
 
 Leave `screen` with **Ctrl-A D**, not Ctrl-C — Ctrl-C stops the process inside it.
@@ -792,21 +1000,35 @@ Agentic-ARC/
 ├── config.yaml                      # all settings live here
 ├── ENV/
 │   ├── agentic-arc.yml              # session env: Ollama (CUDA 12.9), Node, zstd
+│   ├── colibri.yml                  # colibri toolchain: CUDA 12.6, gcc 12, Python 3.11
 │   └── AGI.yml                      # optional agent-framework env (langchain, aider, pytorch)
 ├── SCRIPTS/                         # run on the cluster
 │   ├── lib_config.sh                # shared config parser and output helpers
+│   ├── lib_third_party.sh           # pinned sources: lock, fetch-by-commit, cache, patches
+│   ├── lib_colibri.sh               # colibri build/run helpers (per GPU type)
 │   ├── setup_vscode_arc.sh          # one-time: install VS Code + extensions
-│   ├── install_kilo_kit.sh          # one-time (+ after pulls): skills + brain into Kilo
-│   └── start_ai_session.sh          # per-session: Ollama + kilo remote + VS Code
+│   ├── install_kilo_kit.sh          # one-time (+ after pulls): skills, agents, brain into Kilo
+│   ├── third_party.sh               # list / fetch / bump the pinned third-party sources
+│   ├── install_colibri.sh           # optional: build colibri for this GPU type + get a model
+│   ├── start_ai_session.sh          # per-session: Ollama or colibri + kilo remote + VS Code
+│   ├── eval_agents.sh               # run a project's eval tasks, record results
+│   ├── eval_job.sbatch              # the same inside a batch job (server included)
+│   ├── eval_parse.py                # metrics from kilo's JSON logs; result summaries
+│   ├── context_budget.py            # standing context cost of the installed setup
+│   └── survey_partition.sbatch      # read-only facts about a partition's nodes
 └── KILO/                            # installed INTO Kilo (~/.config/kilo, ~/.kilo)
-    ├── README.md                    # reference: brain tools, CLI, installer details
-    ├── kilo.example.jsonc           # global Kilo config: Ollama provider, model tiers
+    ├── README.md                    # reference: installer details, brain tools, third-party
+    ├── kilo.example.jsonc           # global Kilo config: Ollama + colibri providers
     ├── AGENTS.global.md             # instructions every session reads
+    ├── agents/                      # phone-plan.md (installed), plan.md (opt-in override)
+    ├── third_party.lock             # every third-party source, pinned to a full commit SHA
+    ├── patches/<name>/*.patch       # our changes to third-party sources, applied at install
+    ├── eval-template/               # what eval_agents.sh --init copies into a project
     ├── mcp/brain/brain_server.py    # long-term memory MCP server (stdlib Python 3.6+)
-    └── skills/<name>/SKILL.md       # one folder per skill (some with scripts/)
+    └── skills/<name>/SKILL.md       # our skills (some with scripts/)
 ```
 
-`lib_config.sh` is sourced by the other scripts, not run directly. Edit files in `KILO/` here,
+`lib_*.sh` files are sourced by the other scripts, not run directly. Edit files in `KILO/` here,
 not their installed copies: the next install replaces those (after backing them up).
 
 ---

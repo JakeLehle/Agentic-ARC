@@ -52,6 +52,28 @@
         },
       },
     },
+
+    // colibri (inference_backend: colibri in config.yaml; SCRIPTS/install_colibri.sh).
+    // One model, served on port 8000. The model key must be the id that
+    // start_ai_session.sh prints ("serving <id> at ..."); limit.context must be the
+    // context it reports. To use it: "model": "colibri/<id>", and point
+    // "small_model" at the same id (with colibri_kv_slots: 2 its side calls don't
+    // queue behind the main turn).
+    "colibri": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "colibri (local)",
+      "options": {
+        "baseURL": "http://127.0.0.1:8000/v1",
+        "apiKey": "none",
+      },
+      "models": {
+        "qwen38-flash-next-iq2xs": {
+          "name": "Qwen3.8-Flash-Next 125B MoE (colibri)",
+          "tool_call": true,
+          "limit": { "context": 131072, "output": 32768 },
+        },
+      },
+    },
   },
 
   // Global permissions. Projects add their own in .kilo/kilo.jsonc (the

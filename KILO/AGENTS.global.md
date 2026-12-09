@@ -22,6 +22,20 @@ Projects are bioinformatics pipelines (click CLI + Snakemake + per-rule conda en
 - `slurm-jobs`: anything long or heavy goes to sbatch, not this session
 - `house-style`: when writing code or docs in the user's projects
 
+Installed only when selected (they may be absent): `humanizer` (prose in READMEs/docs/PRs),
+`diagram-design` (diagrams), `ponytail` (scope: smallest complete change), and the process
+skills `systematic-debugging`, `verification-before-completion`, `test-driven-development`,
+`requesting-code-review`, `receiving-code-review`. Process skills set the approach; our domain
+skills (cluster, conda, Snakemake) supply the specifics.
+
+## Planning
+For a plan, use the `phone-plan` agent (or Plan): ask all open decisions in ONE question card,
+recommended option first, then write the plan file and link it from TASKS.md.
+
+## Precedence (when instructions conflict)
+1. The user's current request  2. project AGENTS.md  3. `safe-cluster-work`  4. `house-style`
+5. third-party process skills (superpowers, ponytail). Ponytail limits scope; house-style decides form.
+
 ## Ground rules
 - Never modify the `base` or `agentic-arc` envs. Never `pip install --user`.
 - Never delete or overwrite data, references or results without explicit approval.

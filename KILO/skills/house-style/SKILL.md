@@ -52,6 +52,16 @@ cause -> fix tables) -> Citation.
 Every command in a README must work exactly as written. When code changes paths, flags or names,
 update the README in the same commit.
 
+## Companion skills (use them when installed)
+
+- `ponytail`: limits **scope**: nothing unrequested, reuse what exists, no new dependency for a few lines.
+  It never overrides **form**: docstrings, section banners, comments that explain why, and graceful
+  fallbacks stay.
+- `humanizer`: for prose people read (README sections, docs, PR descriptions). Not for code,
+  commit subjects or memory-bank notes, which stay terse.
+- `diagram-design`: README architecture and data-flow diagrams, saved as `docs/diagrams/<name>.html`.
+  Run its geometry check. If its browser preview can't run here, say "not visually reviewed".
+
 ## Versions and commits
 
 - Bump the version in **all** places together (`setup.py`, `pyproject.toml`, `cli.py`

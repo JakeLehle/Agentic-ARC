@@ -18,7 +18,7 @@ If it shows **< 20 min**, stop starting new work and do this handoff now.
 
 ## Steps
 
-1. **TASKS.md**: tick finished items `[x]`, add new items you discovered, and put the next
+1. **TASKS.md** (plans live in `.kilo/plans/`; keep their links at the top): tick finished items `[x]`, add new items you discovered, and put the next
    concrete step at the top.
 2. **memory-bank/progress.md** is append-only. Never rewrite earlier entries. Add:
    ```markdown
