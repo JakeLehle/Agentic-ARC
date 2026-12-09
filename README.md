@@ -834,7 +834,16 @@ Each project keeps its tasks in `eval/tasks/*.md`: a short header (`agent`, `tim
 ~/Agentic-ARC/SCRIPTS/eval_agents.sh --repo /work/$USER/my-project --label baseline
 sbatch -p gpu2v100 ~/Agentic-ARC/SCRIPTS/eval_job.sbatch --repo /work/$USER/my-project --label colibri-iq2
 ~/Agentic-ARC/SCRIPTS/eval_agents.sh --summary /work/$USER/my-project  # compare labels
+~/Agentic-ARC/SCRIPTS/eval_agents.sh --repo /work/$USER/my-project --label baseline --only 01,06   # rerun some tasks
 ```
+
+`--summary` shows each task's latest run under a label, so rerunning a few tasks with `--only` under
+the same label updates them in the comparison. `--timeline <project> <label> <task>` replays one run
+step by step (tool calls, errors, tokens), for runs that time out or go astray.
+
+The agent and the checks run with `PYTHONPATH` set to the task's worktree. Projects installed with
+`pip install -e .` would otherwise import the package from the main checkout, so the tests would
+check unchanged code instead of the agent's.
 
 - **Isolated.** Each task runs in a throwaway git worktree of HEAD. The harness removes `eval/`
   from that worktree before the agent starts, so the agent can't read the checks or a planted
@@ -931,6 +940,8 @@ Back to Ollama at any time: `inference_backend: ollama`. `--stop` stops whicheve
 | `nvidia-smi` finds nothing | Non-GPU partition | Relaunch on a `gpu*` partition |
 | `project root does not exist` | `config.yaml` points somewhere that doesn't exist | Fix `project_root` |
 | Job rejected for CPU count | Core counts halved when hyperthreading was disabled | Check with `scontrol show partition <name>` |
+| `sbatch: error: The number of tasks is left blank` | Arc requires `--ntasks` and counts cores with it | Ask for cores with `-N 1 -n <cores>`, not `--cpus-per-task` alone |
+| `Agentic-ARC not found` from a batch job | sbatch runs a copy of the script, so it can't see where the repo is | Submit with the full path to the script, or `AGENTIC_ARC_DIR=/path/to/Agentic-ARC sbatch ...` |
 | Agent indexing hangs | Pointed at large data files | Exclude data directories from indexing |
 | `brain` missing from `kilo mcp list` | Not registered, or `kilo.jsonc` has a syntax error | Re-run `install_kilo_kit.sh`: it reports a file that doesn't parse. Then restart the session. |
 | `brain` listed but fails to start | The Python it was registered with is gone (e.g. a removed conda env) | Set `brain_python: /usr/bin/python3` in `config.yaml`, then re-run the installer |

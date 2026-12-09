@@ -10,6 +10,11 @@ You (the agent) run inside an interactive GPU allocation whose GPUs serve your m
 - survive your session ending,
 - and get the right hardware (CPU partitions for CPU work).
 
+**Arc rule:** every job needs `--ntasks` (`-n`), and Arc counts cores with it. A job that only
+sets `--cpus-per-task` is refused with "The number of tasks is left blank". Ask for cores with
+`-N 1 -n <cores>`. With the Snakemake 8 SLURM executor, set the `tasks` resource to the rule's
+threads.
+
 ## Before submitting
 
 1. `brain_search "partition"`, or run `hpc-environment`. Know which partitions and accounts you can use.
@@ -24,10 +29,11 @@ You (the agent) run inside an interactive GPU allocation whose GPUs serve your m
 #!/bin/bash
 #SBATCH --job-name=<proj>-<step>
 #SBATCH --partition=<cpu partition>
-#SBATCH --cpus-per-task=16
+#SBATCH --nodes=1
+#SBATCH --ntasks=16
 #SBATCH --mem=64G
 #SBATCH --time=08:00:00
-#SBATCH --output=logs/slurm/%x-%j.out          # create logs/slurm first
+#SBATCH --output=logs/slurm/%x-%j.out
 set -euo pipefail
 echo "[$(date '+%F %T')] start on $(hostname), job ${SLURM_JOB_ID}"
 source "$(conda info --base)/etc/profile.d/conda.sh"
@@ -46,7 +52,7 @@ each rule as its own job:
 - **v7** (`snakemake --version` < 8):
   ```bash
   snakemake --configfile <cfg> --use-conda -j 20 --latency-wait 60 --rerun-incomplete \
-    --cluster "sbatch -p <partition> -c {threads} --mem={resources.mem_mb} -t {resources.runtime} -o logs/slurm/%x-%j.out"
+    --cluster "sbatch -p <partition> -N 1 -n {threads} --mem={resources.mem_mb} -t {resources.runtime} -o logs/slurm/%x-%j.out"
   ```
   Rules must declare `resources: mem_mb, runtime`, or set `--default-resources mem_mb=8000 runtime=240`.
 - **v8+**: `pip install snakemake-executor-plugin-slurm` in the project env, then

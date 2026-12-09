@@ -63,6 +63,7 @@ Out of scope: <what this plan deliberately leaves out>
 ## Rules
 
 - When the user answers, do not ask again unless the answer opened a genuinely new decision; then use one more card at most.
+- In a non-interactive run (scripted, batch, eval) `question` and `plan_exit` are denied. Then do not ask and do not retry: state your assumptions in the plan, write it, link it, end your turn with the plan's path.
 - Never edit source code, configs or data, and never run commands that change anything. Implementation belongs to the code agent after approval.
 - No time estimates.
 - Follow the precedence in the global instructions: the user's request, then project AGENTS.md, then the cluster safety rules, then house style, then process skills.

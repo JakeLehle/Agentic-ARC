@@ -15,6 +15,21 @@ Used by eval_agents.sh. Standard library only (Python 3.6+).
         skills       skills loaded through the skill tool, comma-separated
         errors       error events
 
+  eval_parse.py values <log.jsonl>
+      The same metrics as bare tab-separated values in that order, for the shell
+      to read without sed (whose handling of \t differs between versions).
+
+  eval_parse.py timeline <log.jsonl>
+      Step by step: each tool call (name, status, the gist of its input, any
+      error) and each step's tokens. For runs that time out or go astray.
+
+  eval_parse.py diffstat <run.diff>
+      files_changed, lines_added, lines_removed of a saved diff, tab-separated.
+
+  eval_parse.py repair <results.tsv> <runs dir>
+      Recompute the metric columns of every row from the saved logs and diffs
+      (keeps a .bak copy). For results written before the column fix.
+
   eval_parse.py summary <results.tsv> [<results.tsv> ...]
       Compare labels: pass rate, median wall time, tokens, per-task outcome.
 
@@ -73,6 +88,101 @@ def parse_run(path):
     return m
 
 
+METRICS = ("steps", "tok_in", "tok_out", "peak_ctx", "tools", "skills", "errors")
+COLUMNS = ("date label task agent model backend kilo head exit check wall_s steps tok_in tok_out "
+           "peak_ctx tools skills errors files_changed lines_added lines_removed").split()
+
+
+def _gist(value, width=110):
+    if isinstance(value, dict):
+        for key in ("filePath", "path", "command", "pattern", "name", "description", "questions"):
+            if key in value:
+                value = "%s=%s" % (key, value[key])
+                break
+    text = " ".join(str(value).split())
+    return text if len(text) <= width else text[:width - 3] + "..."
+
+
+def timeline(path):
+    t0 = None
+    step = 0
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            ts = ev.get("timestamp")
+            if t0 is None and ts:
+                t0 = ts
+            at = "%6.0fs" % ((ts - t0) / 1000.0) if ts and t0 else "      "
+            kind = ev.get("type")
+            part = ev.get("part") or {}
+            if kind == "step_finish":
+                step += 1
+                tok = part.get("tokens") or {}
+                print("%s  step %-3d in %-7s out %-6s reasoning %s" % (
+                    at, step, tok.get("input"), tok.get("output"), tok.get("reasoning")))
+            elif kind == "tool_use":
+                st = part.get("state") or {}
+                err = st.get("error")
+                print("%s    %-12s %-9s %s%s" % (at, part.get("tool"), st.get("status"), _gist(st.get("input")),
+                                                ("  ERROR: " + _gist(err, 160)) if err else ""))
+            elif kind == "text":
+                print("%s    text: %s" % (at, _gist(part.get("text"), 140)))
+            elif kind == "error":
+                print("%s    ERROR EVENT: %s" % (at, _gist(ev.get("error"), 200)))
+    if step == 0:
+        print("(no completed steps in %s)" % path)
+    return 0
+
+
+def diffstat(path):
+    files = added = removed = 0
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("diff --git "):
+                    files += 1
+                elif line.startswith("+") and not line.startswith("+++ "):
+                    added += 1
+                elif line.startswith("-") and not line.startswith("--- "):
+                    removed += 1
+    except OSError:
+        return None
+    return files, added, removed
+
+
+def repair(tsv, runs):
+    import os
+    import shutil
+    lines = open(tsv, encoding="utf-8").read().splitlines()
+    if not lines:
+        return 1
+    shutil.copy2(tsv, tsv + ".bak")
+    out = ["\t".join(COLUMNS)]
+    fixed = 0
+    for line in lines[1:]:
+        cells = line.split("\t")
+        if len(cells) < 11:
+            out.append(line)
+            continue
+        head = cells[:11]                      # date ... wall_s were never affected
+        task = head[2]
+        log = os.path.join(runs, task + ".jsonl")
+        if not os.path.exists(log):
+            out.append(line)
+            continue
+        m = parse_run(log)
+        ds = diffstat(os.path.join(runs, task + ".diff")) or ("?", "?", "?")
+        out.append("\t".join(head + [str(m[k]) for k in METRICS] + [str(x) for x in ds]))
+        fixed += 1
+    with open(tsv, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+    print("repaired %d row(s) in %s (backup: %s.bak)" % (fixed, tsv, tsv))
+    return 0
+
+
 def summary(paths):
     rows = []
     for p in paths:
@@ -122,6 +232,17 @@ def main(argv):
         m = parse_run(argv[2])
         print("\t".join("%s=%s" % (k, m[k]) for k in ("steps", "tok_in", "tok_out", "peak_ctx", "tools", "skills", "errors")))
         return 0
+    if len(argv) >= 3 and argv[1] == "values":
+        m = parse_run(argv[2])
+        print("\t".join(str(m[k]) for k in METRICS))
+        return 0
+    if len(argv) >= 3 and argv[1] == "timeline":
+        return timeline(argv[2])
+    if len(argv) >= 3 and argv[1] == "diffstat":
+        print("\t".join(str(x) for x in (diffstat(argv[2]) or (0, 0, 0))))
+        return 0
+    if len(argv) >= 4 and argv[1] == "repair":
+        return repair(argv[2], argv[3])
     if len(argv) >= 3 and argv[1] == "summary":
         summary(argv[2:])
         return 0

@@ -4,9 +4,9 @@
 #
 # Submit once per GPU partition you might use; each job takes a few minutes:
 #
-#   sbatch -p gpu2v100 ~/Agentic-ARC/SCRIPTS/survey_partition.sbatch
-#   sbatch -p gpu4v100 ~/Agentic-ARC/SCRIPTS/survey_partition.sbatch
-#   sbatch -p gpu1a100 ~/Agentic-ARC/SCRIPTS/survey_partition.sbatch
+#   sbatch -p gpu2v100 <Agentic-ARC>/SCRIPTS/survey_partition.sbatch
+#   sbatch -p gpu4v100 <Agentic-ARC>/SCRIPTS/survey_partition.sbatch
+#   sbatch -p gpu1a100 <Agentic-ARC>/SCRIPTS/survey_partition.sbatch
 #
 # Reports CPU, RAM, GPUs (model, memory, compute capability), local disks,
 # /tmp, the filesystem and read speed of /work, CUDA modules, and — when
@@ -20,12 +20,25 @@
 # =============================================================================
 #SBATCH --job-name=survey
 #SBATCH --time=00:20:00
-#SBATCH --cpus-per-task=4
+#SBATCH --nodes=1
+#SBATCH --ntasks=4
 #SBATCH --output=/dev/null
 
 set -uo pipefail
 ME="${USER:-$(id -un)}"
-ARC="${AGENTIC_ARC_DIR:-${HOME}/Agentic-ARC}"
+# Find this repo. sbatch runs a spooled copy of the script, so its own path says
+# nothing; try, in order: $AGENTIC_ARC_DIR, the path this job was submitted with
+# (scontrol), the submit directory and its parent, then ~/Agentic-ARC.
+find_arc() {
+    local c cmd
+    cmd="$(scontrol show job -o "${SLURM_JOB_ID:-0}" 2>/dev/null | grep -o 'Command=[^ ]*' | cut -d= -f2)"
+    for c in "${AGENTIC_ARC_DIR:-}" "${cmd:+$(dirname "$(dirname "${cmd}")")}" \
+             "${SLURM_SUBMIT_DIR:-}" "$(dirname "${SLURM_SUBMIT_DIR:-/}")" "${HOME}/Agentic-ARC"; do
+        [[ -n "${c}" && -x "${c}/SCRIPTS/start_ai_session.sh" ]] && { (cd "${c}" && pwd); return 0; }
+    done
+    return 1
+}
+ARC="$(find_arc || true)"
 OUT_DIR="${HOME}/.agentic-arc/survey"
 mkdir -p "${OUT_DIR}"
 OUT="${OUT_DIR}/${SLURM_JOB_PARTITION:-nopart}-$(hostname -s)-${SLURM_JOB_ID:-local}.txt"
@@ -83,7 +96,7 @@ fi
 gcc --version 2>/dev/null | head -n1
 
 section "COLIBRI MODEL FIT"
-if [[ -x "${ARC}/SCRIPTS/install_colibri.sh" ]] && have nvidia-smi; then
+if [[ -n "${ARC}" && -x "${ARC}/SCRIPTS/install_colibri.sh" ]] && have nvidia-smi; then
     "${ARC}/SCRIPTS/install_colibri.sh" --list 2>&1 | tail -n 40
 else
     echo "colibri not installed for this GPU type yet (SCRIPTS/install_colibri.sh)"

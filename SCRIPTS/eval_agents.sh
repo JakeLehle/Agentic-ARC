@@ -9,6 +9,8 @@
 #                                  run DIR/eval/tasks/*.md, append to DIR/eval/results/<label>.tsv
 #   eval_agents.sh --init DIR      add an eval/ skeleton to a project (never overwrites)
 #   eval_agents.sh --summary DIR   compare every label recorded in DIR/eval/results/
+#   eval_agents.sh --repair DIR LABEL   recompute a label's metric columns from its saved logs
+#   eval_agents.sh --timeline DIR LABEL TASK   what the agent did, step by step (from its log)
 #   eval_agents.sh --repo DIR --dry-run   show what would run
 #
 # Each task runs in its own throwaway git worktree of HEAD, so tasks cannot see
@@ -53,12 +55,14 @@ while [[ $# -gt 0 ]]; do
         --dry-run) DRY=true ;;
         --init)    MODE=init; REPO="$2"; shift ;;
         --summary) MODE=summary; REPO="$2"; shift ;;
-        -h|--help) sed -n '3,36p' "$0"; exit 0 ;;
+        --repair)  MODE=repair; REPO="$2"; LABEL="${3:-}"; shift; shift ;;
+        --timeline) MODE=timeline; REPO="$2"; LABEL="${3:-}"; ONLY="${4:-}"; shift; shift; shift ;;
+        -h|--help) sed -n '3,38p' "$0"; exit 0 ;;
         *)         echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
 done
-[[ -n "${REPO}" ]] || { sed -n '3,36p' "$0"; exit 2; }
+[[ -n "${REPO}" ]] || { sed -n '3,38p' "$0"; exit 2; }
 REPO="$(cd "${REPO}" 2>/dev/null && pwd)" || { bad "no such directory: ${REPO}"; exit 1; }
 EVAL="${REPO}/eval"
 PY="$(command -v python3 || echo /usr/bin/python3)"
@@ -91,6 +95,21 @@ if [[ "${MODE}" == summary ]]; then
     [[ ${#files[@]} -gt 0 ]] || { warn "no results in ${EVAL}/results"; exit 0; }
     "${PY}" "${SCRIPT_DIR}/eval_parse.py" summary "${files[@]}"
     exit 0
+fi
+
+# ---- repair ---------------------------------------------------------------------
+if [[ "${MODE}" == repair ]]; then
+    [[ -n "${LABEL}" && -f "${EVAL}/results/${LABEL}.tsv" ]] || { bad "usage: $0 --repair DIR LABEL (no ${EVAL}/results/${LABEL}.tsv)"; exit 1; }
+    "${PY}" "${SCRIPT_DIR}/eval_parse.py" repair "${EVAL}/results/${LABEL}.tsv" "${EVAL}/runs/${LABEL}"
+    exit $?
+fi
+
+# ---- timeline -------------------------------------------------------------------
+if [[ "${MODE}" == timeline ]]; then
+    f="$(ls "${EVAL}/runs/${LABEL}/${ONLY}"*.jsonl 2>/dev/null | head -n1)"
+    [[ -n "${f}" ]] || { bad "usage: $0 --timeline DIR LABEL TASK (no log for '${ONLY}' under ${EVAL}/runs/${LABEL})"; exit 1; }
+    "${PY}" "${SCRIPT_DIR}/eval_parse.py" timeline "${f}"
+    exit $?
 fi
 
 # ---- run ------------------------------------------------------------------------
@@ -173,7 +192,11 @@ for task in "${TASKS[@]}"; do
     args=(run --auto --format json --agent "${agent}" --dir "${wt}")
     [[ -n "${MODEL}" ]] && args+=(--model "${MODEL}")
     t0="$(date +%s)"
-    timeout "${tmo}" kilo "${args[@]}" "${prompt}" > "${log}" 2> "${RUNS}/${id}.stderr"
+    # PYTHONPATH: a project installed with `pip install -e .` would otherwise import
+    # its package from the MAIN checkout, so both the agent's own test runs and the
+    # check below would test the unchanged code instead of the worktree's.
+    wt_pp="${wt}${PYTHONPATH:+:${PYTHONPATH}}"
+    PYTHONPATH="${wt_pp}" timeout "${tmo}" kilo "${args[@]}" "${prompt}" > "${log}" 2> "${RUNS}/${id}.stderr"
     rc=$?
     wall=$(( $(date +%s) - t0 ))
     [[ ${rc} -eq 124 ]] && warn "timed out after ${tmo}s"
@@ -181,9 +204,9 @@ for task in "${TASKS[@]}"; do
     result=none
     if [[ -n "${check}" ]]; then
         if [[ -n "${CONDA_ENV}" ]]; then
-            (cd "${wt}" && conda run -n "${CONDA_ENV}" --no-capture-output bash -c "${check}") > "${RUNS}/${id}.check" 2>&1
+            (cd "${wt}" && PYTHONPATH="${wt_pp}" conda run -n "${CONDA_ENV}" --no-capture-output bash -c "${check}") > "${RUNS}/${id}.check" 2>&1
         else
-            (cd "${wt}" && bash -c "${check}") > "${RUNS}/${id}.check" 2>&1
+            (cd "${wt}" && PYTHONPATH="${wt_pp}" bash -c "${check}") > "${RUNS}/${id}.check" 2>&1
         fi
         if [[ $? -eq 0 ]]; then result=pass; else result=fail; fi
     fi
@@ -191,16 +214,18 @@ for task in "${TASKS[@]}"; do
 
     # what the agent changed, relative to HEAD + setup
     gitq add -A &>/dev/null
-    read -r files added removed < <(gitq diff --cached --numstat HEAD | awk '{f++; a+=$1; r+=$2} END {print f+0, a+0, r+0}')
-    metrics="$("${PY}" "${SCRIPT_DIR}/eval_parse.py" run "${log}")"
-    get() { sed -n "s/.*\b$1=\([^\t]*\).*/\1/p" <<< "${metrics}"; }
-    printf '  %s wall, %s steps, %s in / %s out tokens, peak context %s, skills: %s, %s files +%s -%s\n' \
-        "${wall}s" "$(get steps)" "$(get tok_in)" "$(get tok_out)" "$(get peak_ctx)" "$(get skills)" "${files}" "${added}" "${removed}"
-    row=("$(date +%F_%T)" "${LABEL}" "${id}" "${agent}" "${MODEL:-default}" "${BACKEND}" "${KILO_V:-?}" "${HEAD_SHA}" \
-         "${rc}" "${result}" "${wall}" "$(get steps)" "$(get tok_in)" "$(get tok_out)" "$(get peak_ctx)" \
-         "$(get tools)" "$(get skills)" "$(get errors)" "${files}" "${added}" "${removed}")
-    (IFS=$'\t'; printf '%s\n' "${row[*]}") >> "${RESULTS}"
     gitq diff --cached HEAD > "${RUNS}/${id}.diff" 2>/dev/null
+    # Bare tab-separated values, read straight into variables: no sed, whose
+    # handling of \t in brackets differs between versions (RHEL 8 vs newer).
+    IFS=$'\t' read -r files added removed < <("${PY}" "${SCRIPT_DIR}/eval_parse.py" diffstat "${RUNS}/${id}.diff")
+    IFS=$'\t' read -r m_steps m_in m_out m_peak m_tools m_skills m_errors \
+        < <("${PY}" "${SCRIPT_DIR}/eval_parse.py" values "${log}")
+    printf '  %s wall, %s steps, %s in / %s out tokens, peak context %s, skills: %s, %s files +%s -%s\n' \
+        "${wall}s" "${m_steps}" "${m_in}" "${m_out}" "${m_peak}" "${m_skills}" "${files}" "${added}" "${removed}"
+    row=("$(date +%F_%T)" "${LABEL}" "${id}" "${agent}" "${MODEL:-default}" "${BACKEND}" "${KILO_V:-?}" "${HEAD_SHA}" \
+         "${rc}" "${result}" "${wall}" "${m_steps}" "${m_in}" "${m_out}" "${m_peak}" \
+         "${m_tools}" "${m_skills}" "${m_errors}" "${files}" "${added}" "${removed}")
+    (IFS=$'\t'; printf '%s\n' "${row[*]}") >> "${RESULTS}"
 
     if [[ "${KEEP}" == true ]]; then printf '  worktree kept: %s\n' "${wt}"
     else git -C "${REPO}" worktree remove --force "${wt}" &>/dev/null || rm -rf "${wt}"; fi

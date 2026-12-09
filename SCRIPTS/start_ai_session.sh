@@ -109,9 +109,13 @@ LOG_DIR="${AA_HOME}/.agentic-arc/logs"
 # True if a screen session with exactly this name exists on this node.
 # The listing is captured before grepping because `screen -ls` exits non-zero
 # even when sessions exist, which under pipefail would fail a direct pipe.
+# Entries marked "Dead ???" are skipped: on Arc the screen socket directory is
+# shared between nodes, so another node's live session shows up here as dead.
+# (Never `screen -wipe` from a script for the same reason: it would delete the
+# other node's socket.)
 screen_running() {
     local listing
-    listing="$(screen -ls 2>/dev/null)"
+    listing="$(screen -ls 2>/dev/null | grep -v 'Dead ???')"
     grep -qE "^[[:space:]]+[0-9]+\.${1}[[:space:]]" <<< "${listing}"
 }
 

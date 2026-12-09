@@ -8,3 +8,7 @@ __pycache__/
 
 # Release archives: the repo itself is the distribution
 *.tar.gz
+
+# sbatch logs written to the directory a job was submitted from
+agent-eval-*.out
+survey-*.out
