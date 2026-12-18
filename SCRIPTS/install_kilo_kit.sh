@@ -14,6 +14,8 @@
 #   install_kilo_kit.sh              install / update
 #   install_kilo_kit.sh --check      report what would change, change nothing
 #   install_kilo_kit.sh --uninstall  remove skills + server (keeps memory DB and config)
+#   install_kilo_kit.sh --models     only add the models from KILO/kilo.example.jsonc
+#                                    that kilo.jsonc lacks (with --check: list them)
 #
 # Paths come from the "Agent kit" section of ../config.yaml. As with the
 # ollama_env_* keys, a variable already set in the environment wins:
@@ -38,7 +40,8 @@ for a in "$@"; do
   case "$a" in
     --check|--dry-run) DRY=1 ;;
     --uninstall)       MODE=uninstall ;;
-    -h|--help)         sed -n '3,23p' "$0"; exit 0 ;;
+    --models)          MODE=models ;;
+    -h|--help)         sed -n '3,25p' "$0"; exit 0 ;;
     *)                 echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -101,6 +104,42 @@ if [[ "$MODE" == uninstall ]]; then
   fi
   warn "Left in place: the memory DB (~/.local/share/kilo-brain/), the 'brain' entry in"
   warn "$CFG_DIR/kilo.json(c), and the agent-kit block in $CFG_DIR/AGENTS.md."
+  exit 0
+fi
+
+# --------------------------------------------------------------------------- models
+# Model entries in KILO/kilo.example.jsonc that kilo.jsonc lacks. Only adds; your
+# existing entries, model/small_model and comments are left alone (kilo_models.py).
+models_sync() {   # models_sync <python> [--check]
+  local line out
+  out="$("$1" "${SCRIPT_DIR}/kilo_models.py" --example "${KIT_DIR}/kilo.example.jsonc" \
+         --config-dir "$CFG_DIR" ${2:+"$2"})"
+  while IFS= read -r line; do
+    case "$line" in
+      OK\ *)     ok "${line#OK }" ;;
+      ADD\ *)    printf '  %s %s\n' "$([[ -n "${2:-}" ]] && echo 'missing:' || echo 'adding: ')" "${line#ADD }" ;;
+      NOTE\ *)   warn "${line#NOTE }" ;;
+      MANUAL\ *) warn "${line#MANUAL }" ;;
+      *)         [[ -n "$line" ]] && printf '      %s\n' "$line" ;;
+    esac
+  done <<< "$out"
+}
+
+if [[ "$MODE" == models ]]; then
+  say "Models -> $CFG_DIR (from KILO/kilo.example.jsonc)"
+  MPY=''
+  for cand in "${BRAIN_PYTHON:-}" /usr/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
+    [[ -n "$cand" && -x "$cand" ]] && "$cand" -c 'import sys; sys.exit(sys.version_info < (3, 6))' 2>/dev/null \
+      && { MPY="$cand"; break; }
+  done
+  [[ -n "$MPY" ]] || { bad "no python3 >= 3.6 found"; exit 1; }
+  models_sync "$MPY" $([[ "$DRY" == 1 ]] && echo --check)
+  if [[ "$DRY" == 0 ]]; then
+    printf '\n  Kilo reads this at start. Restart kilo remote (screen -S kilo -X quit, then\n'
+    printf '  start_ai_session.sh --headless) and open a new session in the app.\n'
+    printf '  Ollama models also need their variant: start_ai_session.sh creates it once\n'
+    printf '  the base model is pulled.\n'
+  fi
   exit 0
 fi
 
@@ -499,6 +538,12 @@ while IFS= read -r line; do
     *)         printf '      %s\n' "$line" ;;
   esac
 done <<< "$CFG_OUT"
+
+if [[ "$DRY" == 0 ]]; then
+  MISSING="$("$PY" "${SCRIPT_DIR}/kilo_models.py" --example "${KIT_DIR}/kilo.example.jsonc" \
+             --config-dir "$CFG_DIR" --check | grep -c '^ADD ' || true)"
+  [[ "${MISSING:-0}" -gt 0 ]] && warn "${MISSING} model(s) in kilo.example.jsonc are not in your config: run $(basename "$0") --models"
+fi
 
 # --------------------------------------------------------------------------- global AGENTS.md
 say "Agent instructions -> $CFG_DIR/AGENTS.md"
