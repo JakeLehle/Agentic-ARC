@@ -198,14 +198,16 @@ marketplace is reachable, so this is a fallback.)
 ### 4. Check Ollama and pull the models — once
 
 Arc's `ollama` module is 0.15.6, and the model library has moved well past it: Qwen3.8,
-the recommended workhorse below, needs **0.32.12 or newer**. The `agentic-arc`
+the recommended workhorse below, needs **0.32.12 or newer**, and Qwen4 **0.40.21 or
+newer**. The `agentic-arc`
 environment provides one, and the start script uses it automatically whenever the
 active environment contains Ollama — or set `ollama_bin` to point at a specific binary.
 
 Run `start_ai_session.sh --headless` and check two lines of its output:
 
-- `server:` reads 0.32.12 or newer. If not, an older server is still running:
-  `--stop`, then start again.
+- `server:` reads 0.40.21 or newer. If not, an older server is still running:
+  `--stop`, then start again. An env made before Qwen4 upgrades in place:
+  `conda install -n agentic-arc 'conda-forge::ollama>=0.40.21=cuda_129*'`.
 - `ollama ps` shows `100% GPU`. `100% CPU` means a CPU-only build got installed.
 
 Not using conda? Unpack the official Linux release of Ollama into `/work` (no root
@@ -219,6 +221,7 @@ Pull the models (see [Models](#models) for why these):
 ```bash
 ollama pull qwen3.8:27b          # workhorse
 ollama pull qwen3-coder:30b      # fast helper (skip if you have qwen3-coder:latest)
+ollama pull qwen4:35b-a3b        # optional: Qwen4 trial, see Models
 ```
 
 The start script then creates the context-length variants listed in `config.yaml`.
@@ -506,8 +509,9 @@ slows to a crawl (`ollama ps` then shows a CPU share).
 | `qwen3.8:27b` | 18 GB | 64 KiB | 128K (~26 GB); 256K with q8_0 KV |
 | `qwen3-coder:30b` | 19 GB | 96 KiB | 64K (~25 GB); 128K is too tight |
 | `qwen3-coder-next` | 51 GB | 24 KiB | two cards, 256K (~57 GB) |
+| `qwen4:35b-a3b` | 24-37 GB | 22 KiB | 256K (~30 GB) if 24 GB; else two cards; 1M on two cards with q8_0 KV |
 
-Qwen3.8 and Qwen3-Coder-Next are hybrids: only one layer in four is ordinary attention
+Qwen3.8, Qwen3-Coder-Next and Qwen4 are hybrids: only one layer in four is ordinary attention
 with a growing KV cache, the rest are Gated DeltaNet linear attention with a fixed-size
 state. That is why they reach long contexts cheaply.
 
@@ -529,6 +533,25 @@ whole prompt; later turns reuse Ollama's prompt cache, so only new tokens are pr
   reliable tool calling. Good for the many small calls an agent makes.
 - **Qwen3-Coder-Next 80B-A3B** is also fast per token but needs most of two cards on its
   own, so it cannot share a `gpu2v100` node with the other tiers.
+
+### Qwen4 35B-A3B (trial)
+
+Qwen4-35B-A3B (Dec 2026, Apache-2.0) has 35B parameters with 3B active per token, tools,
+thinking, vision and a **1M-token native context**. It is a candidate to replace both
+tiers with one model: it should be about as fast as the helper because it is a 3B-active
+MoE. Whether it is as good as the 27B workhorse is what the eval has to show.
+
+- Ollama tag `qwen4:35b-a3b` (37 GB). Variants `qwen4-256k` and `qwen4-1m` are in
+  `config.yaml`; preload one of them alone and point both Kilo roles at it.
+- The 37 GB includes a 20B **n-gram table**, a lookup the model reads a few rows of per
+  token, and the vision tower. Check `ollama ps` after loading. About 24 GB means they
+  stayed in RAM: `qwen4-256k` then fits one card. About 37 GB means they are on the GPUs,
+  and the model spans both cards.
+- KV cache: 10 of its 40 layers keep one, about 22 KiB a token in f16. That is 5.6 GiB at
+  256K, and 22 GiB at 1M (about 11 GiB with `ollama_env_kv_cache_type: q8_0`).
+- 1M is a ceiling, not a target. On a V100, processing a prompt that long takes many
+  minutes before the first token. Compaction usually keeps agent sessions far below it.
+- Skip the `-nvfp4` and `-dflash2-nvfp4` tags (Blackwell-only) and `bf16`.
 
 On `gpu2v100` the workhorse and the fast model sit on one card each, both resident. On
 `gpu1v100` load only the workhorse and point every Kilo role at it.
@@ -856,6 +879,14 @@ check unchanged code instead of the agent's.
 - **Batch-friendly.** `eval_job.sbatch` brings the model server up inside a batch job (it reads
   `inference_backend`), runs the eval and stops the server. That keeps the GPU busy, so the
   idle policy never fires, and you don't need to keep a session open.
+  With `--model ollama/<variant>` it loads only that model. Use this to test a model that
+  needs the whole node:
+  ```bash
+  sbatch -p gpu2v100 ~/Agentic-ARC/SCRIPTS/eval_job.sbatch --repo /work/$USER/my-project \
+      --label qwen4-256k --model ollama/qwen4-256k
+  ```
+  `--model` sets Kilo's main model only. Point `small_model` in `kilo.jsonc` at the same
+  variant for the run, so title and summary calls don't load a second model.
 
 NIH-RePORTER-Retriever is the first project with a set: planning a feature, adding a setting, a
 planted bug, tests, a README section, a diagram and a review. See its `eval/README.md`. Planning
@@ -881,6 +912,12 @@ tokens):
 
 Compare: today's 27B at 128K. colibri also runs the current models (`qwen38-27b`,
 `qwen3-coder`), which is the fair like-for-like test.
+
+**Qwen4 on colibri.** The same engine runs Qwen4-35B-A3B (`qwen4-35b-iq3`: 14 GB of weights
+on the card; `qwen4-35b`: 24 GB), keeping the n-gram table in RAM and adding speculative
+decoding with the model's MTP head. Ollama can hold this model whole, so colibri's streaming
+gains little for it on `gpu2v100`. Its use case is one card (`gpu1v100`) at long context, and
+the like-for-like comparison against Ollama.
 
 **Status: wired in, not yet run on Arc.** Ollama stays the default until the steps below have
 been measured.
