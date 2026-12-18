@@ -16,8 +16,11 @@
 #   ollama_bin: <env path>/bin/ollama     # `conda env list` shows the env path
 #   conda_env:  agentic-arc               # if the kilo CLI lives here too
 #
-# Check after restarting: the start script's "server:" line reads 0.32.12 or
+# Check after restarting: the start script's "server:" line reads 0.40.21 or
 # newer, and `ollama ps` shows 100% GPU.
+#
+# Upgrading an existing env (keeps the CUDA 12.9 build):
+#   conda install -n agentic-arc 'conda-forge::ollama>=0.40.21=cuda_129*' 
 
 name: agentic-arc
 channels:
@@ -27,8 +30,9 @@ dependencies:
   # Ollama, CUDA 12.9 build. Both parts of the pin matter:
   #   - the build: conda-forge's default pick is the CPU-only build, and its
   #     CUDA 13 builds don't include kernels for the V100 (compute 7.0)
-  #   - the version: 0.32.12 is the first that runs Qwen3.8
-  - conda-forge::ollama[version='>=0.32.12',build='cuda_129*']
+  #   - the version: 0.32.12 is the first that runs Qwen3.8, 0.40.21 the first
+  #     that runs Qwen4
+  - conda-forge::ollama[version='>=0.40.21',build='cuda_129*']
 
   # CUDA 12.9 runtime libraries for Ollama's GPU runner. The recipe does not
   # declare cuBLAS as a runtime dependency, so it is listed here; cuda-version

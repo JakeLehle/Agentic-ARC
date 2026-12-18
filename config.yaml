@@ -80,12 +80,21 @@ autostart_vscode: true
 #   qwen3.8:27b         18 GB + 64 KiB/token -> 128K ~ 26 GB, 256K ~ 34 GB
 #   qwen3-coder:30b     19 GB + 96 KiB/token ->  64K ~ 25 GB, 128K ~ 31 GB
 #   qwen3-coder-next    51 GB + 24 KiB/token -> 256K ~ 57 GB (both cards)
-# Qwen3.8 and Qwen3-Coder-Next are cheap at long context because only one
-# layer in four keeps a KV cache; the rest use fixed-size linear attention.
+#   qwen4:35b-a3b       24-37 GB + 22 KiB/token -> 256K ~ 30-43 GB,
+#                       1M ~ 47-60 GB (both cards; 1M wants q8_0 KV below)
+# Qwen3.8, Qwen3-Coder-Next and Qwen4 are cheap at long context because only
+# one layer in four keeps a KV cache; the rest use fixed-size linear attention.
+# Qwen4's range: its 37 GB includes a 20B n-gram table (a lookup read a few
+# rows a token) and the vision tower. `ollama ps` after loading shows whether
+# Ollama put them on the card (~37 GB) or left them in RAM (~24 GB).
 model_variants:
   - qwen3.8-128k qwen3.8:27b 131072
   - qwen3-coder-64k qwen3-coder:latest 65536
   - qwen3-coder-next-256k qwen3-coder-next:latest 262144
+  # Qwen4-35B-A3B (Ollama 0.40.21+): 3B active, so as fast as the helper.
+  # Pull first: ollama pull qwen4:35b-a3b
+  - qwen4-256k qwen4:35b-a3b 262144
+  - qwen4-1m qwen4:35b-a3b 1048576
 
 # Loaded at session start, in order, so the first request doesn't pay a cold
 # start. On a 2-GPU node Ollama puts each model on its own card. On gpu1v100
@@ -95,6 +104,12 @@ model_variants:
 preload_models:
   - qwen3.8-128k
   - qwen3-coder-64k
+
+# Qwen4 trial: one model for every Kilo role (a 3B-active MoE, so it has the
+# helper's speed). Replace the two lines above with one of:
+#   - qwen4-256k      # starting point
+#   - qwen4-1m        # takes the whole node; set ollama_env_kv_cache_type: q8_0
+# Then point "model" and "small_model" in kilo.jsonc at the same variant.
 
 # Fallback when preload_models is empty.
 default_model: qwen3-coder:latest
@@ -123,12 +138,16 @@ inference_backend: ollama
 # Model id from colibri's catalog (install_colibri.sh --list shows them against
 # the node). Qwen3.8-Flash-Next: 125B MoE with tools; iq2xs = 80 GB (2-bit
 # experts), iq3 = 88 GB (3-bit, better quality where it fits).
+# Qwen4-35B-A3B runs on the same engine, context up to 1M: qwen4-35b-iq3 puts
+# 14 GB of weights on the card, qwen4-35b 24 GB; the n-gram table stays in RAM.
 #   qwen38-flash-next-iq2xs | qwen38-flash-next-iq3 | qwen38-27b | qwen3-coder
+#   qwen4-35b-iq3 | qwen4-35b
 colibri_model: qwen38-flash-next-iq2xs
 
 # Context length the server starts with. 0 = colibri's automatic choice from the
-# memory it finds. The model's native limit is 262144; Kilo's limit.context for
-# the colibri model must equal what the server reports at start.
+# memory it finds. Native limits: Qwen3.8-Flash-Next 262144, Qwen4 1048576.
+# Kilo's limit.context for the colibri model must equal what the server
+# reports at start.
 colibri_ctx: 0
 
 # Conversations served at once, each with its own KV cache. 2 lets Kilo's side
@@ -153,8 +172,8 @@ colibri_startup_timeout: 900
 ollama_module: ollama
 
 # Which Ollama to run. Unset: the one in conda_env if it has one, otherwise the
-# module above. Arc's module is 0.15.6; Qwen3.8 needs 0.32.12 or newer, which
-# the agentic-arc env provides. Set this only to force a specific binary, e.g.
+# module above. Arc's module is 0.15.6; Qwen3.8 needs 0.32.12 or newer and
+# Qwen4 0.40.21 or newer, which the agentic-arc env provides. Set this only to force a specific binary, e.g.
 # one from SCRIPTS/install_ollama.sh or another env:
 # ollama_bin: /work/$USER/.conda/envs/agentic-arc/bin/ollama
 
@@ -202,6 +221,7 @@ ollama_env_flash_attention: 1
 
 # KV CACHE PRECISION — q8_0 halves KV cache memory with little quality loss,
 # which is what lets qwen3.8 reach its full 256K on a single 32 GB card.
+# It is also what lets qwen4-1m fit: ~22 GiB of f16 cache at 1M becomes ~11.
 # Requires flash attention to be active; without it this is silently ignored.
 # ollama_env_kv_cache_type: q8_0
 

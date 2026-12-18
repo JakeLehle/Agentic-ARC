@@ -29,6 +29,9 @@
   // On gpu1v100 (one card) point this at the workhorse too.
   "small_model": "ollama/qwen3-coder-64k",
 
+  // Qwen4 trial: set both "model" and "small_model" to "ollama/qwen4-256k"
+  // (or qwen4-1m), with the same variant in preload_models in config.yaml.
+
   "provider": {
     "ollama": {
       "options": {
@@ -49,6 +52,16 @@
           "name": "Qwen3-Coder-Next 80B-A3B (256K, gpu4v100)",
           "tool_call": true,
           "limit": { "context": 262144, "output": 32768 },
+        },
+        "qwen4-256k": {
+          "name": "Qwen4 35B-A3B (256K)",
+          "tool_call": true,
+          "limit": { "context": 262144, "output": 32768 },
+        },
+        "qwen4-1m": {
+          "name": "Qwen4 35B-A3B (1M, whole node)",
+          "tool_call": true,
+          "limit": { "context": 1048576, "output": 32768 },
         },
       },
     },
@@ -71,6 +84,12 @@
           "name": "Qwen3.8-Flash-Next 125B MoE (colibri)",
           "tool_call": true,
           "limit": { "context": 131072, "output": 32768 },
+        },
+        // colibri_model: qwen4-35b-iq3. Set "context" to what the server reports.
+        "qwen4-35b-iq3": {
+          "name": "Qwen4 35B-A3B (colibri)",
+          "tool_call": true,
+          "limit": { "context": 262144, "output": 32768 },
         },
       },
     },

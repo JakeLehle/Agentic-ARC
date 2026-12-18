@@ -8,6 +8,7 @@
 # outlives your interactive session, so the idle-GPU policy is not a concern.
 #
 #   sbatch -p gpu2v100 <Agentic-ARC>/SCRIPTS/eval_job.sbatch --repo <project dir> --label baseline
+#   ... --repo <project dir> --label qwen4-256k --model ollama/qwen4-256k
 #
 # Override the defaults below on the sbatch line (-p, -t, -n). Arc rejects jobs
 # that leave --ntasks blank and counts cores with it, hence --ntasks, not
@@ -51,8 +52,17 @@ if [[ -z "${repo}" || ! -d "${repo}/eval/tasks" ]]; then
     exit 1
 fi
 
+# The model under test: with --model ollama/<variant>, load only that one (e.g.
+# a Qwen4 variant that needs both cards); otherwise config.yaml's preload_models.
+serve_model=''
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    [[ "${args[i]}" == --model && "${args[i+1]:-}" == ollama/* ]] && serve_model="${args[i+1]#ollama/}"
+done
+
 # The server, but no editor and no phone access for a batch run.
-"${ARC}/SCRIPTS/start_ai_session.sh" --headless --no-remote || { echo "model server did not start"; exit 1; }
+"${ARC}/SCRIPTS/start_ai_session.sh" --headless --no-remote ${serve_model:+"${serve_model}"} \
+    || { echo "model server did not start"; exit 1; }
 
 # start_ai_session.sh activated the env in its own shell; do the same here so
 # kilo (and its Node) are on PATH for the eval.
