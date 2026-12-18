@@ -5,7 +5,7 @@ under setup step 6 and [Skills and long-term memory](../README.md#skills-and-lon
 
 | File | Installed to | By |
 |---|---|---|
-| `kilo.example.jsonc` | `~/.config/kilo/kilo.jsonc` | you, once (setup step 5): `cp`, or merge by hand |
+| `kilo.example.jsonc` | `~/.config/kilo/kilo.jsonc` | you, once (setup step 5): `cp`, or merge by hand; later models: `install_kilo_kit.sh --models` |
 | `skills/<name>/` | `~/.kilo/skills/<name>/` | `SCRIPTS/install_kilo_kit.sh` |
 | `mcp/brain/brain_server.py` | `~/.kilo/mcp/brain/brain_server.py`, registered as `mcp.brain` in `kilo.jsonc` | `install_kilo_kit.sh` |
 | `AGENTS.global.md` | a marked block in `~/.config/kilo/AGENTS.md` | `install_kilo_kit.sh` |
@@ -22,6 +22,7 @@ Edit files **here** and re-run the installer. Installed copies are replaced, and
 SCRIPTS/install_kilo_kit.sh              # install / update
 SCRIPTS/install_kilo_kit.sh --check      # report what would change, change nothing
 SCRIPTS/install_kilo_kit.sh --uninstall  # remove skills + server; keep DB and config
+SCRIPTS/install_kilo_kit.sh --models     # add kilo.example.jsonc's models that kilo.jsonc lacks
 ```
 
 - **Skills.** Unchanged skills are skipped. Changed ones are moved to `~/.kilo/backups/<timestamp>/`

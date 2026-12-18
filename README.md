@@ -237,6 +237,17 @@ mkdir -p ~/.config/kilo
 cp ~/Agentic-ARC/KILO/kilo.example.jsonc ~/.config/kilo/kilo.jsonc   # or merge by hand
 ```
 
+Already have a `kilo.jsonc`? When a pull adds models to the example, copy just those:
+
+```bash
+~/Agentic-ARC/SCRIPTS/install_kilo_kit.sh --models --check   # list what is missing
+~/Agentic-ARC/SCRIPTS/install_kilo_kit.sh --models           # add it
+```
+
+It only adds models to providers you already have. Your entries, `model`/`small_model` and
+comments stay as they are, and the original is backed up next to it. A normal
+`install_kilo_kit.sh` run says when there is something to add.
+
 It routes Kilo's roles to two local tiers — the workhorse for coding and planning, the
 fast model for side tasks and chores. What matters in it:
 
@@ -542,7 +553,8 @@ tiers with one model: it should be about as fast as the helper because it is a 3
 MoE. Whether it is as good as the 27B workhorse is what the eval has to show.
 
 - Ollama tag `qwen4:35b-a3b` (37 GB). Variants `qwen4-256k` and `qwen4-1m` are in
-  `config.yaml`; preload one of them alone and point both Kilo roles at it.
+  `config.yaml`. `install_kilo_kit.sh --models` adds them to `kilo.jsonc`. Preload one of
+  them alone and point both Kilo roles at it.
 - The 37 GB includes a 20B **n-gram table**, a lookup the model reads a few rows of per
   token, and the vision tower. Check `ollama ps` after loading. About 24 GB means they
   stayed in RAM: `qwen4-256k` then fits one card. About 37 GB means they are on the GPUs,
@@ -980,6 +992,7 @@ Back to Ollama at any time: `inference_backend: ollama`. `--stop` stops whicheve
 | `sbatch: error: The number of tasks is left blank` | Arc requires `--ntasks` and counts cores with it | Ask for cores with `-N 1 -n <cores>`, not `--cpus-per-task` alone |
 | `Agentic-ARC not found` from a batch job | sbatch runs a copy of the script, so it can't see where the repo is | Submit with the full path to the script, or `AGENTIC_ARC_DIR=/path/to/Agentic-ARC sbatch ...` |
 | Agent indexing hangs | Pointed at large data files | Exclude data directories from indexing |
+| A model is missing from Kilo's picker | Not in `kilo.jsonc` (a normal install leaves models alone), or no Ollama variant yet | `install_kilo_kit.sh --models`; check `ollama list` for the variant; restart kilo remote, new session |
 | `brain` missing from `kilo mcp list` | Not registered, or `kilo.jsonc` has a syntax error | Re-run `install_kilo_kit.sh`: it reports a file that doesn't parse. Then restart the session. |
 | `brain` listed but fails to start | The Python it was registered with is gone (e.g. a removed conda env) | Set `brain_python: /usr/bin/python3` in `config.yaml`, then re-run the installer |
 | Every memory save asks for approval | `brain_*` missing from your `permission` block | Re-run the installer (it adds them), or copy them from `KILO/kilo.example.jsonc` |
@@ -1045,6 +1058,7 @@ Agentic-ARC/
 │   ├── lib_colibri.sh               # colibri build/run helpers (per GPU type)
 │   ├── setup_vscode_arc.sh          # one-time: install VS Code + extensions
 │   ├── install_kilo_kit.sh          # one-time (+ after pulls): skills, agents, brain into Kilo
+│   ├── kilo_models.py               # install_kilo_kit.sh --models: add example models to kilo.jsonc
 │   ├── third_party.sh               # list / fetch / bump the pinned third-party sources
 │   ├── install_colibri.sh           # optional: build colibri for this GPU type + get a model
 │   ├── start_ai_session.sh          # per-session: Ollama or colibri + kilo remote + VS Code
