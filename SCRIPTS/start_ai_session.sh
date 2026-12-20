@@ -672,7 +672,6 @@ cat << EOF
   From your phone (Kilo app):
       new session -> pick this machine, not Cloud Agent -> a folder under
       ${KILO_DIR} -> ${PICK}
-      Planning? Pick the phone-plan agent: one question card, then the plan.
 
   From VS Code: type /remote in the Kilo panel to mirror that session too.
 

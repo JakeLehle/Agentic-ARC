@@ -19,7 +19,7 @@
 #
 # Task file (eval/tasks/NN-name.md): a flat key: value header between --- lines,
 # then the prompt the agent receives.
-#   agent:   code | plan | phone-plan | debug | ask        (default: code)
+#   agent:   code | plan | debug | ask        (default: code)
 #   timeout: seconds                                         (default: 1800)
 #   setup:   a patch, relative to the repo, applied before the run (e.g. a planted bug)
 #   setup_message: the commit message the setup is recorded under (default "Update");

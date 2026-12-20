@@ -82,6 +82,8 @@ autostart_vscode: true
 #   qwen3-coder-next    51 GB + 24 KiB/token -> 256K ~ 57 GB (both cards)
 #   qwen4:35b-a3b       24-37 GB + 22 KiB/token -> 256K ~ 30-43 GB,
 #                       1M ~ 47-60 GB (both cards; 1M wants q8_0 KV below)
+#   gemma4:31b          ~20 GB + KV (not measured; check `ollama ps`) -> 128K
+#                       should fit one card; if not, Ollama spreads it over both
 # Qwen3.8, Qwen3-Coder-Next and Qwen4 are cheap at long context because only
 # one layer in four keeps a KV cache; the rest use fixed-size linear attention.
 # Qwen4's range: its 37 GB includes a 20B n-gram table (a lookup read a few
@@ -95,6 +97,9 @@ model_variants:
   # Pull first: ollama pull qwen4:35b-a3b
   - qwen4-256k qwen4:35b-a3b 262144
   - qwen4-1m qwen4:35b-a3b 1048576
+  # Writing model: Gemma 4 31B (dense, Apache-2.0, tools). For the writer
+  # sessions, not for coding. Pull first: ollama pull gemma4:31b
+  - gemma4-128k gemma4:31b 131072
 
 # Loaded at session start, in order, so the first request doesn't pay a cold
 # start. On a 2-GPU node Ollama puts each model on its own card. On gpu1v100
@@ -271,10 +276,6 @@ kilo_third_party:
 # Where fetched sources are cached.
 # kilo_third_party_cache: $HOME/.kilo/third_party
 
-# KILO/agents/plan.md replaces Kilo's built-in Plan agent prompt with the
-# phone-first planning rules. Off by default: the separate phone-plan agent
-# (always installed) carries the same rules without touching the built-in one.
-kilo_plan_override: false
 
 
 # -----------------------------------------------------------------------------

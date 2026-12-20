@@ -20,7 +20,8 @@
 # newer, and `ollama ps` shows 100% GPU.
 #
 # Upgrading an existing env (keeps the CUDA 12.9 build):
-#   conda install -n agentic-arc 'conda-forge::ollama>=0.40.21=cuda_129*' 
+#   conda install -n agentic-arc 'conda-forge::ollama>=0.40.21=cuda_129*' 'conda-forge::python>=3.11'
+
 
 name: agentic-arc
 channels:
@@ -46,4 +47,9 @@ dependencies:
 
   # SCRIPTS/install_ollama.sh unpacks .tar.zst releases, if you use that route.
   - conda-forge::zstd
+
+  # Python 3.8+ for the jakes-voice skill's scripts (dataclasses,
+  # statistics.quantiles). Arc's /usr/bin/python3 is 3.6. The brain server keeps
+  # using the system python3 (brain_python), so removing this env can't break it.
+  - conda-forge::python[version='>=3.11']
 

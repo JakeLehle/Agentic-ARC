@@ -63,6 +63,12 @@
           "tool_call": true,
           "limit": { "context": 1048576, "output": 32768 },
         },
+        // Writing model (README: Models, Writing model). Pick it per session.
+        "gemma4-128k": {
+          "name": "Gemma 4 31B (128K, writing)",
+          "tool_call": true,
+          "limit": { "context": 131072, "output": 32768 },
+        },
       },
     },
 

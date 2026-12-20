@@ -189,7 +189,8 @@ done
 for s in $SKILLS; do
   dest="$SKILLS_DIR/$s"
   if [[ -d "$dest" ]]; then
-    if diff -rq "$KIT_DIR/skills/$s" "$dest" >/dev/null 2>&1; then ok "$s (unchanged)"; continue; fi
+    # __pycache__: written when a skill's scripts run; not a change worth a backup
+    if diff -rq -x __pycache__ "$KIT_DIR/skills/$s" "$dest" >/dev/null 2>&1; then ok "$s (unchanged)"; continue; fi
     backup "$dest"
   fi
   do_ cp -R "$KIT_DIR/skills/$s" "$dest"
@@ -268,19 +269,16 @@ if [[ "$DRY" == 1 ]]; then rm -f "$TP_NEW"
 else mkdir -p "$TP_CACHE" && sort -u "$TP_NEW" > "$TP_MANIFEST" && rm -f "$TP_NEW"; fi
 
 # --------------------------------------------------------------------------- agents
-# KILO/agents/*.md -> ~/.config/kilo/agents/. phone-plan is a separate agent and
-# always safe to add. plan.md OVERRIDES Kilo's built-in Plan agent, so it is only
-# installed with kilo_plan_override: true (and removed again when that is false).
+# KILO/agents/*.md -> ~/.config/kilo/agents/ (none ship at the moment). Agents this
+# installer put there before (the retired phone-plan and plan override) are removed
+# through the manifest; agent files of your own are never touched.
 say "Agents -> $AGENTS_DIR"
 do_ mkdir -p "$AGENTS_DIR"
 AG_NEW="$(mktemp)"
+compgen -G "$KIT_DIR/agents/*.md" >/dev/null || printf '  none in KILO/agents/ (the built-in Code, Plan, Ask, Debug agents are used)\n'
 for f in "$KIT_DIR"/agents/*.md; do
   [[ -e "$f" ]] || continue
   name="$(basename "$f")"; dest="$AGENTS_DIR/$name"
-  if [[ "$name" == plan.md ]] && ! aa_is_true "$(aa_cfg kilo_plan_override false)"; then
-    printf '  plan override off (kilo_plan_override: false)\n'
-    continue
-  fi
   if [[ -f "$dest" ]] && cmp -s "$f" "$dest"; then ok "${name%.md} (unchanged)"
   else
     if [[ -f "$dest" ]] && ! grep -qx "$name" "$AGENTS_MANIFEST" 2>/dev/null; then
