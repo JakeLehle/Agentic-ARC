@@ -290,9 +290,9 @@ This gives the agent its skills and long-term memory (see
   for approval
 - adds the instructions in `KILO/AGENTS.global.md` to `~/.config/kilo/AGENTS.md`, which
   every session reads
-- installs the `phone-plan` agent (see [Planning from the phone](#planning-from-the-phone))
-  and any third-party skills you selected in `config.yaml` (see
+- installs any third-party skills you selected in `config.yaml` (see
   [Third-party skills](#third-party-skills)). Nothing third-party is selected by default.
+  It also removes the retired `phone-plan` agent if an earlier install added it.
 
 Run it after step 5, so there is a `kilo.jsonc` to add to. It's idempotent, and `--check`
 reports what would change without changing anything. It runs anywhere: no GPU needed, and
@@ -449,13 +449,12 @@ an environment variable that is already set wins:
 | `brain_python` | `/usr/bin/python3` if 3.6+ | Python that runs the memory server (`BRAIN_PYTHON`) |
 | `brain_db` | `~/.local/share/kilo-brain/brain.db` | Memory database; home is shared, so one serves every node (`BRAIN_DB`) |
 
-Third-party skills and agents:
+Third-party skills:
 
 | Key | Default | Purpose |
 |---|---|---|
 | `kilo_third_party` | empty list | Sources from `KILO/third_party.lock` to install (`humanizer`, `diagram-design`, `ponytail`, `superpowers`) |
 | `kilo_third_party_cache` | `~/.kilo/third_party` | Where pinned commits are cached (`KILO_THIRD_PARTY_CACHE`) |
-| `kilo_plan_override` | `false` | Also replace Kilo's built-in Plan agent prompt with the phone-first rules |
 
 The inference backend:
 
@@ -521,6 +520,7 @@ slows to a crawl (`ollama ps` then shows a CPU share).
 | `qwen3-coder:30b` | 19 GB | 96 KiB | 64K (~25 GB); 128K is too tight |
 | `qwen3-coder-next` | 51 GB | 24 KiB | two cards, 256K (~57 GB) |
 | `qwen4:35b-a3b` | 24-37 GB | 22 KiB | 256K (~30 GB) if 24 GB; else two cards; 1M on two cards with q8_0 KV |
+| `gemma4:31b` | ~20 GB | not measured | 128K expected on one card; check `ollama ps` (writing model) |
 
 Qwen3.8, Qwen3-Coder-Next and Qwen4 are hybrids: only one layer in four is ordinary attention
 with a growing KV cache, the rest are Gated DeltaNet linear attention with a fixed-size
@@ -545,6 +545,14 @@ whole prompt; later turns reuse Ollama's prompt cache, so only new tokens are pr
 - **Qwen3-Coder-Next 80B-A3B** is also fast per token but needs most of two cards on its
   own, so it cannot share a `gpu2v100` node with the other tiers.
 
+On `gpu2v100` the workhorse and the fast model sit on one card each, both resident. On
+`gpu1v100` load only the workhorse and point every Kilo role at it.
+
+Skip these on V100: `-mlx` and `-nvfp4` tags (Apple and Blackwell formats), Qwen3.8's
+`-mtp-` tags (the speculative-decoding head is a net loss under Ollama's GGUF path), and
+`bf16` tags (Volta has no bf16). Frontier open models — GLM-5.3, Kimi K3, DeepSeek V4 —
+need hundreds of GB and are out of reach here.
+
 ### Qwen4 35B-A3B (trial)
 
 Qwen4-35B-A3B (Dec 2026, Apache-2.0) has 35B parameters with 3B active per token, tools,
@@ -565,13 +573,48 @@ MoE. Whether it is as good as the 27B workhorse is what the eval has to show.
   minutes before the first token. Compaction usually keeps agent sessions far below it.
 - Skip the `-nvfp4` and `-dflash2-nvfp4` tags (Blackwell-only) and `bf16`.
 
-On `gpu2v100` the workhorse and the fast model sit on one card each, both resident. On
-`gpu1v100` load only the workhorse and point every Kilo role at it.
+### Writing model: Gemma 4 31B
 
-Skip these on V100: `-mlx` and `-nvfp4` tags (Apple and Blackwell formats), Qwen3.8's
-`-mtp-` tags (the speculative-decoding head is a net loss under Ollama's GGUF path), and
-`bf16` tags (Volta has no bf16). Frontier open models — GLM-5.3, Kimi K3, DeepSeek V4 —
-need hundreds of GB and are out of reach here.
+For drafting and revising text (manuscripts, grants, READMEs) rather than code, the variant
+`gemma4-128k` runs **Gemma 4 31B** (Google, Apache-2.0). It is a dense model with tool calling
+and a 256K native context, about 20 GB at Q4_K_M.
+
+```bash
+ollama pull gemma4:31b
+~/Agentic-ARC/SCRIPTS/install_kilo_kit.sh --models     # adds gemma4-128k to kilo.jsonc
+```
+
+Pick it per session in the app; it is not a Kilo role default.
+
+Why this one (December 2026):
+
+- **Prose.** Writing benchmarks score fiction, not science, so they are only a proxy. On
+  EQ-Bench Longform, Gemma 4 31B is reported ahead of Qwen3.8-27B (56.5 against 53.3). The
+  open models that score far higher (GLM-5.3, Kimi K3) have hundreds of billions of
+  parameters.
+- **Fit.** About 20 GB of weights, so 128K should fit one card. KV per token is not measured
+  here yet; check `ollama ps`.
+- **Tools.** Ollama lists tool support for every Gemma 4 size, which Kilo needs to read and
+  edit files.
+- **Faster option:** `gemma4:26b` (MoE, 3.8B active, 18 GB) trades some quality for speed,
+  like Qwen4.
+
+Considered and not picked:
+
+- **DeepSeek V4.1 Flash (1214, MIT):** 552B parameters plus a 196B lookup table, about
+  510 GB. On Ollama it is a `:cloud` tag, which would send your drafts off the cluster.
+  colibri runs it at about 0.2 tokens/s.
+- **GLM-5.3-Flash (321B, colibri):** the strongest open writing family. Even at 2-bit it is
+  95 GB and a few tokens/s at best. Worth a colibri trial after the partition survey, not
+  as a daily model.
+- **Muse Glimmer 1.5 30B (Meta, Apache-2.0):** built for coding agents, with no published
+  writing scores.
+
+Scientific writing depends more on discipline than on the model: no invented citations,
+claims tied to your data, your own voice. Those rules live with the coding agent, not in a
+separate agent: the global `AGENTS.md` forbids invented facts (gaps become `[ADD: ...]`), and the
+`jakes-voice` skill carries your voice profile, AI-tell count and claim ladder. Use any model
+with it; switch the session to `gemma4-128k` when the work is mostly prose.
 
 ### Changing a model's context
 
@@ -742,11 +785,13 @@ You can also name a skill directly: *"use the test-pipeline skill"*.
 | `debug-pipeline` | find the right log, reproduce inside the rule's env, match symptom to fix |
 | `slurm-jobs` | send long or heavy work to `sbatch` instead of the interactive session |
 | `house-style` | write code and READMEs the way your existing projects do |
+| `jakes-voice` | draft, rewrite or audit prose in your voice: AI-tell count, claim ladder, house style |
+| `learn-my-voice` | turn your edits of a draft (or your own papers) into confirmed rules in the voice profile |
 
 They are written for this setup:
 
-- **Local models.** Each skill is a short checklist of about 700 tokens. Listing all of them
-  costs about 1K tokens of a 64K-128K context.
+- **Local models.** Most skills are a short checklist of about 700 tokens. Listing all of them
+  costs about 1.3K tokens of a 64K-128K context.
 - **The idle-GPU policy.** Long builds and pipeline runs go to `sbatch`, where they don't hold
   the GPU node your model runs on.
 - **This environment.** No sudo or Docker; `base` and `agentic-arc` are off-limits; `/tmp` is
@@ -785,33 +830,6 @@ operational cost.
 
 `KILO/README.md` has the details: categories, environment variables, and what the installer
 changes and backs up.
-
----
-
-## Planning from the phone
-
-Kilo's built-in Plan agent explores the code, interviews you and writes a plan file, but its
-built-in rules ask **one question at a time**. From a phone that is one round trip per decision,
-and the GPU idles while the agent waits for you.
-
-The kit adds a `phone-plan` agent (`KILO/agents/phone-plan.md`, always installed). Pick it in the
-app's agent list when you want a plan. It:
-
-1. reads `brain`, the memory bank and the code first, so it never asks what the repo already says;
-2. sizes the request, and plans only the first piece of a big one;
-3. puts **every** open decision in **one** question card: up to four questions, recommended
-   answer first, and states assumptions for anything that wouldn't change the plan;
-4. plays the design back in under 250 words, with the alternatives it rejected;
-5. writes `.kilo/plans/<date>-<topic>.md` with a fixed header (Goal, Approach, Constraints,
-   Out of scope) and small tasks, each with its files and how it's verified;
-6. self-reviews, links the plan from `TASKS.md`, and asks for approval.
-
-It can read everything but only edit plan files and `TASKS.md`. The target is 2-3 phone exchanges
-per plan instead of 6-10. Count yours.
-
-`kilo_plan_override: true` applies the same rules to the built-in Plan agent too
-(`KILO/agents/plan.md`), reading its "one question at a time" as one question **card** at a time.
-Try `phone-plan` first. Use the override only if you'd rather keep a single planning agent.
 
 ---
 
@@ -1003,7 +1021,6 @@ Back to Ollama at any time: `inference_backend: ollama`. `--stop` stops whicheve
 | `could not fetch <sha>` for a third-party source | No network to GitHub on this node, or the commit is gone upstream | Run the installer where GitHub is reachable once; the cache serves every node afterwards |
 | `patch ... no longer applies` | A bump moved upstream code our patch edits | Fix or drop the patch in `KILO/patches/<name>/`; `third_party.sh --bump` checks this before rewriting the lock |
 | A third-party skill `has the same name as one of our skills` | Name collision | Ours win by design; drop that path from the lock line |
-| Planning still asks one question at a time | Using the built-in Plan agent | Pick `phone-plan`, or set `kilo_plan_override: true` and re-run the installer |
 | `colibri is not installed for sm_70` (or `sm_80`) | Built on another GPU type | `install_colibri.sh` on a node of this partition (builds are per GPU type) |
 | `colibri did not become ready` | Model still loading, or not enough RAM/VRAM | `colibri_startup_timeout`, the log the script points to, a smaller build (`--list`); or `inference_backend: ollama` |
 | `kilo.jsonc has no entry for colibri model …` | Kilo doesn't know the served model id yet | Add it under `provider.colibri.models` (setup step 4 of the colibri section) |
@@ -1071,7 +1088,6 @@ Agentic-ARC/
     ├── README.md                    # reference: installer details, brain tools, third-party
     ├── kilo.example.jsonc           # global Kilo config: Ollama + colibri providers
     ├── AGENTS.global.md             # instructions every session reads
-    ├── agents/                      # phone-plan.md (installed), plan.md (opt-in override)
     ├── third_party.lock             # every third-party source, pinned to a full commit SHA
     ├── patches/<name>/*.patch       # our changes to third-party sources, applied at install
     ├── eval-template/               # what eval_agents.sh --init copies into a project

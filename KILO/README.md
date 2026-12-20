@@ -9,8 +9,7 @@ under setup step 6 and [Skills and long-term memory](../README.md#skills-and-lon
 | `skills/<name>/` | `~/.kilo/skills/<name>/` | `SCRIPTS/install_kilo_kit.sh` |
 | `mcp/brain/brain_server.py` | `~/.kilo/mcp/brain/brain_server.py`, registered as `mcp.brain` in `kilo.jsonc` | `install_kilo_kit.sh` |
 | `AGENTS.global.md` | a marked block in `~/.config/kilo/AGENTS.md` | `install_kilo_kit.sh` |
-| `agents/phone-plan.md` | `~/.config/kilo/agents/phone-plan.md` | `install_kilo_kit.sh` (always) |
-| `agents/plan.md` | `~/.config/kilo/agents/plan.md` (overrides the built-in Plan agent) | `install_kilo_kit.sh` with `kilo_plan_override: true` |
+| `agents/*.md` (none ship now) | `~/.config/kilo/agents/` | `install_kilo_kit.sh`; agents it installed before (phone-plan, plan) are removed |
 | `third_party.lock` + `patches/` | selected sources' skills into `~/.kilo/skills/` | `install_kilo_kit.sh` (`kilo_third_party:` in config.yaml) |
 | `eval-template/` | a project's `eval/` | `SCRIPTS/eval_agents.sh --init <project>` |
 
@@ -68,10 +67,10 @@ description, which every session would otherwise carry.
 ## Agents
 
 Agent files are Markdown with YAML frontmatter (`description`, `mode`, `permission`, ...). The
-body is the system prompt. `phone-plan` may read everything but edit only `.kilo/plans/*.md` and
-`TASKS.md`. It may run read-only commands, ask questions, and call `plan_exit`. Kilo injects a
-hard-coded "ask one question at a time" reminder only for an agent *named* `plan`, which is why
-the phone rules live in a separately named agent by default.
+body is the system prompt. None ship at the moment: the built-in Code agent with the global
+`AGENTS.md` and the skills covered the work, and the phone-plan agent was retired (Dec 2026). The
+installer still installs any `agents/*.md` you add, and tracks them in `~/.kilo/agents.manifest`
+so it removes only its own.
 
 ## Skills
 
@@ -89,6 +88,22 @@ description is at most 1024 characters. Two skills ship scripts:
 
 Skill files are kept short (about 700 tokens each), because every session on the local models pays
 for them in context.
+
+
+### Writing skills: `jakes-voice`, `learn-my-voice`
+
+Vendored from Jake's Claude plugin `jakes-writing-voice` 0.1.0 (MIT; its third-party credits are
+in `skills/jakes-voice/THIRD_PARTY_NOTICES.md`). Changes for Kilo: paths point at the skill
+folder, the live profile is `~/.kilo/jakes-voice/voice-profile.md`, approvals use the `question`
+tool, and .docx output goes through pandoc when it exists, since Kilo has no docx skill.
+
+- The scripts (`skills/jakes-voice/scripts/`) need Python 3.8+. The `agentic-arc` env provides
+  it (`ENV/agentic-arc.yml`); Arc's `/usr/bin/python3` is 3.6.
+- `learn-my-voice` writes only the live profile, never the installed copy, so reinstalling
+  keeps what it learned. Copy that file to `~/.claude/jakes-writing-voice/` to share it with
+  the Claude plugin, or fold it into `skills/jakes-voice/shared/voice-profile.md` here.
+- To take a newer plugin version: copy its `shared/` and `scripts/` over these, re-apply the
+  path edits in the two `SKILL.md` files, and re-run the installer.
 
 ## brain MCP server
 

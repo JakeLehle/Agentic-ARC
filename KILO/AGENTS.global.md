@@ -21,6 +21,9 @@ Projects are bioinformatics pipelines (click CLI + Snakemake + per-rule conda en
 - `debug-pipeline`: a run or job failed
 - `slurm-jobs`: anything long or heavy goes to sbatch, not this session
 - `house-style`: when writing code or docs in the user's projects
+- `jakes-voice`: any prose Jake will put his name on: paper, grant, fellowship, aims, biosketch,
+  README, PR comment. Draft, rewrite or audit in his measured voice, then run its tell count
+- `learn-my-voice`: Jake shares his rewrite of a draft, or his own writing, to update the profile
 
 Installed only when selected (they may be absent): `humanizer` (prose in READMEs/docs/PRs),
 `diagram-design` (diagrams), `ponytail` (scope: smallest complete change), and the process
@@ -28,12 +31,13 @@ skills `systematic-debugging`, `verification-before-completion`, `test-driven-de
 `requesting-code-review`, `receiving-code-review`. Process skills set the approach; our domain
 skills (cluster, conda, Snakemake) supply the specifics.
 
-## Planning
-For a plan, use the `phone-plan` agent (or Plan): ask all open decisions in ONE question card,
-recommended option first, then write the plan file and link it from TASKS.md.
+## Writing
+Facts come from Jake or the source only. Never invent citations, numbers, names or results:
+write `[ADD: what is needed]` and list the placeholders. Jake's ideas stay his; you help draft.
 
 ## Precedence (when instructions conflict)
 1. The user's current request  2. project AGENTS.md  3. `safe-cluster-work`  4. `house-style`
+   (code and doc layout; `jakes-voice` decides the prose itself)
 5. third-party process skills (superpowers, ponytail). Ponytail limits scope; house-style decides form.
 
 ## Ground rules
