@@ -6,12 +6,22 @@ No sudo, no Docker. Software comes from conda envs. `$HOME` and `/work/$USER` ar
 Projects are bioinformatics pipelines (click CLI + Snakemake + per-rule conda envs).
 
 ## Every task
-1. `brain_context` (project = repo folder name), then read AGENTS.md, TASKS.md and the tail of memory-bank/progress.md.
-2. `brain_search` before re-investigating anything. `brain_save` durable facts as you learn them.
+1. Memory: if a "Long-term memory briefing" is already in your instructions, use it. Otherwise call
+   `brain_context` (project = repo folder name). Then read AGENTS.md, TASKS.md and the tail of
+   memory-bank/progress.md.
+2. `brain_search` before re-investigating anything. `brain_save` durable facts as you
+   learn them, with `evidence`; use `supersedes` when a fact replaces an old one.
 3. Check walltime: `squeue -h -j $SLURM_JOB_ID -o %L`. Under 20 min, run `session-handoff` now.
 4. Finish with `session-handoff` (memory bank, commit, `brain_log_session`).
 
+## Dev loop
+For any change over one code file or about 20 lines, or that alters results, use the `dev-loop` skill:
+plan with pass/fail checks -> implement -> test -> `reviewer` -> save lessons. Smaller changes: just
+make them and run their check. Risky ones (results, data, envs, long jobs): plan, then wait for OK.
+`planner` and `reviewer` are read-only helpers launched with the `task` tool.
+
 ## Skills
+- `dev-loop`: any normal or risky code change
 - `project-onboarding`: new or unfamiliar repo, or no AGENTS.md / memory-bank yet
 - `hpc-environment`: first session, or before sizing jobs / building envs
 - `safe-cluster-work`: BEFORE deleting, touching data/envs/dotfiles, scancel, or pushing
@@ -29,7 +39,8 @@ Installed only when selected (they may be absent): `humanizer` (prose in READMEs
 `diagram-design` (diagrams), `ponytail` (scope: smallest complete change), and the process
 skills `systematic-debugging`, `verification-before-completion`, `test-driven-development`,
 `requesting-code-review`, `receiving-code-review`. Process skills set the approach; our domain
-skills (cluster, conda, Snakemake) supply the specifics.
+skills (cluster, conda, Snakemake) supply the specifics. `dev-loop` decides when
+a review happens; its `reviewer` does it.
 
 ## Writing
 Facts come from Jake or the source only. Never invent citations, numbers, names or results:

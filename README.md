@@ -25,7 +25,8 @@ unpublished work.
   jobs, testing and debugging, and the cluster's guardrails
 - Long-term memory shared by every agent, project and node, so what one session learns
   (a partition limit, a conda fix, a pipeline gotcha) isn't relearned by the next
-- A planning agent made for the phone: one card of questions, then a plan you can approve
+- A working loop for code changes: plan with pass/fail checks, implement, test, a review by a
+  second agent with fresh eyes, then saved lessons
 - Optional third-party skills (prose, diagrams, scope discipline, debugging and review),
   each pinned to an exact commit so nothing changes under you
 - A repeatable evaluation of the agents on your own projects, so every change to the setup
@@ -283,6 +284,8 @@ This gives the agent its skills and long-term memory (see
 [Skills and long-term memory](#skills-and-long-term-memory)):
 
 - copies the skills in `KILO/skills/` to `~/.kilo/skills/`
+- installs the `planner` and `reviewer` helper agents to `~/.config/kilo/agents/` and the dev-loop
+  plugin to `~/.config/kilo/plugin/` (see [The dev loop](#the-dev-loop))
 - installs the `brain` memory server to `~/.kilo/mcp/brain/` and registers it in
   `~/.config/kilo/kilo.jsonc`. It edits the file in place, so **your comments survive**.
   The original is backed up first, and if the edited file doesn't validate, nothing is written.
@@ -448,6 +451,7 @@ an environment variable that is already set wins:
 | `kilo_skills_dir` | `~/.kilo/skills` | Global skills dir Kilo scans (`KILO_SKILLS_DIR`) |
 | `brain_python` | `/usr/bin/python3` if 3.6+ | Python that runs the memory server (`BRAIN_PYTHON`) |
 | `brain_db` | `~/.local/share/kilo-brain/brain.db` | Memory database; home is shared, so one serves every node (`BRAIN_DB`) |
+| `kilo_dev_loop` | `true` | The dev-loop plugin: memory briefing at session start, one reminder when code went unreviewed. Re-run the installer after changing it |
 
 Third-party skills:
 
@@ -519,8 +523,8 @@ slows to a crawl (`ollama ps` then shows a CPU share).
 | `qwen3.8:27b` | 18 GB | 64 KiB | 128K (~26 GB); 256K with q8_0 KV |
 | `qwen3-coder:30b` | 19 GB | 96 KiB | 64K (~25 GB); 128K is too tight |
 | `qwen3-coder-next` | 51 GB | 24 KiB | two cards, 256K (~57 GB) |
-| `qwen4:35b-a3b` | 24-37 GB | 22 KiB | 256K (~30 GB) if 24 GB; else two cards; 1M on two cards with q8_0 KV |
-| `gemma4:31b` | ~20 GB | not measured | 128K expected on one card; check `ollama ps` (writing model) |
+| `qwen4:35b-a3b` | 24-37 GB | 22 KiB | two cards: 256K measured at 33.5 GiB; 1M estimated at ~50 GiB |
+| `gemma4:31b` | ~20 GB | - | two cards: 128K measured at 41.6 GiB (writing model) |
 
 Qwen3.8, Qwen3-Coder-Next and Qwen4 are hybrids: only one layer in four is ordinary attention
 with a growing KV cache, the rest are Gated DeltaNet linear attention with a fixed-size
@@ -530,6 +534,10 @@ Long context costs time as well as memory. The first request in a session proces
 whole prompt; later turns reuse Ollama's prompt cache, so only new tokens are processed.
 
 ### Recommended tiers
+
+**Default since December 2026: `qwen4-256k` for every Kilo role on `gpu2v100`** (next section).
+One model means nothing gets evicted. More cards add memory, not speed. The tiers below are for
+`gpu1v100`, or for comparing models.
 
 | Tier | Model | Speed on V100 | Use in Kilo |
 |---|---|---|---|
@@ -553,20 +561,22 @@ Skip these on V100: `-mlx` and `-nvfp4` tags (Apple and Blackwell formats), Qwen
 `bf16` tags (Volta has no bf16). Frontier open models — GLM-5.3, Kimi K3, DeepSeek V4 —
 need hundreds of GB and are out of reach here.
 
-### Qwen4 35B-A3B (trial)
+### Qwen4 35B-A3B
 
 Qwen4-35B-A3B (Dec 2026, Apache-2.0) has 35B parameters with 3B active per token, tools,
-thinking, vision and a **1M-token native context**. It is a candidate to replace both
-tiers with one model: it should be about as fast as the helper because it is a 3B-active
-MoE. Whether it is as good as the 27B workhorse is what the eval has to show.
+thinking, vision and a **1M-token native context**. It replaces both tiers with one model. Measured
+on `gpu2v100` with the settings below: **83-91 tokens/s writing, 816 tokens/s reading**.
 
 - Ollama tag `qwen4:35b-a3b` (37 GB). Variants `qwen4-256k` and `qwen4-1m` are in
   `config.yaml`. `install_kilo_kit.sh --models` adds them to `kilo.jsonc`. Preload one of
   them alone and point both Kilo roles at it.
+- On `gpu2v100`, `qwen4-256k` uses 33.5 GiB over both cards (December 2026). It does not fit
+  `gpu1v100`.
 - The 37 GB includes a 20B **n-gram table**, a lookup the model reads a few rows of per
-  token, and the vision tower. Check `ollama ps` after loading. About 24 GB means they
-  stayed in RAM: `qwen4-256k` then fits one card. About 37 GB means they are on the GPUs,
-  and the model spans both cards.
+  token. It is not on the cards, and `ollama ps` does not count it. By default its rows are
+  read from `/work` for every token, and it wrote about 2 tokens/s that way, on two cards and
+  on four. `llama_arg_lazy_mode: off` with `llama_arg_load_mode: none` in `config.yaml` copies
+  the table into RAM instead, which made writing about 40 times faster. `SCRIPTS/model_check.py` shows the settings and the speed.
 - KV cache: 10 of its 40 layers keep one, about 22 KiB a token in f16. That is 5.6 GiB at
   256K, and 22 GiB at 1M (about 11 GiB with `ollama_env_kv_cache_type: q8_0`).
 - 1M is a ceiling, not a target. On a V100, processing a prompt that long takes many
@@ -592,8 +602,8 @@ Why this one (December 2026):
   EQ-Bench Longform, Gemma 4 31B is reported ahead of Qwen3.8-27B (56.5 against 53.3). The
   open models that score far higher (GLM-5.3, Kimi K3) have hundreds of billions of
   parameters.
-- **Fit.** About 20 GB of weights, so 128K should fit one card. KV per token is not measured
-  here yet; check `ollama ps`.
+- **Fit.** 128K uses 41.6 GiB, so it needs both cards of `gpu2v100`. In `model_check.py` it
+  wrote 37.6 tokens/s alone on the node. Beside another large model it gets evicted.
 - **Tools.** Ollama lists tool support for every Gemma 4 size, which Kilo needs to read and
   edit files.
 - **Faster option:** `gemma4:26b` (MoE, 3.8B active, 18 GB) trades some quality for speed,
@@ -770,10 +780,40 @@ editing it.
 each skill's one-line description and loads the full instructions only when a task matches.
 You can also name a skill directly: *"use the test-pipeline skill"*.
 
+### The dev loop
+
+For any change beyond one code file or about 20 lines, the Code agent follows the `dev-loop` skill:
+
+1. **Plan.** It writes a short plan file in `.kilo/plans/` with checks: commands that plainly pass or
+   fail. In unfamiliar code it can ask the read-only `planner` first. If the change is risky
+   (scientific results, data, envs, long jobs) it stops and waits for your OK.
+2. **Implement and test.** One step at a time, running the checks. It may not weaken a check to pass.
+3. **Review.** It launches the read-only `reviewer`, which starts with an empty context, reads the diff,
+   reruns the checks and reports defects. Each needs a line number and an input that goes wrong; finding
+   nothing is a fine result. After three rounds without a pass the agent stops and asks you.
+4. **Learn.** It saves what would help next time to `brain`, with how it was checked.
+
+You still talk to one agent in one session. `planner` and `reviewer` are child sessions it opens with
+Kilo's `task` tool; each sends its own prompt to the same model and returns a report. They run one
+after another on the single model slot (`ollama_env_num_parallel: 1`). llama-server keeps the main
+session's prompt in system RAM meanwhile (up to 8 GiB by default), so no extra GPU memory is needed.
+
+A small plugin covers what a model tends to forget: it puts the memory briefing in each new session,
+and when a session stops with unreviewed changes it sends one message starting `[dev-loop]` (two at
+most per message of yours, none after you press stop). It counts edits made with Kilo's edit tools,
+not files changed by shell commands. `kilo_dev_loop: false` turns it off.
+
+The helpers cannot use the edit tools, and commits, pushes, deletes, installs and `sbatch` are denied
+to them. Those are command patterns, not a sandbox: a test they run can still write files.
+
+The idea and parts of the wording come from [ECC](https://github.com/affaan-m/ECC) (MIT), rewritten
+for Kilo, local models and pipelines; see `KILO/THIRD_PARTY_NOTICES.md`.
+
 ### Skills
 
 | Skill | The agent uses it to |
 |---|---|
+| `dev-loop` | plan, implement, test, get a review and save lessons for normal and risky code changes |
 | `long-term-memory` | load `brain` at the start of every task, save durable facts, keep them current |
 | `session-handoff` | close out a session: memory bank, commit, `brain` log; triggered by low walltime |
 | `project-onboarding` | orient in a new repo and scaffold its memory bank |
@@ -791,7 +831,8 @@ You can also name a skill directly: *"use the test-pipeline skill"*.
 They are written for this setup:
 
 - **Local models.** Most skills are a short checklist of about 700 tokens. Listing all of them
-  costs about 1.3K tokens of a 64K-128K context.
+  costs about 1.4K tokens. With AGENTS.md and the memory tools the standing cost is about 3.5K,
+  plus up to 3K for the memory briefing.
 - **The idle-GPU policy.** Long builds and pipeline runs go to `sbatch`, where they don't hold
   the GPU node your model runs on.
 - **This environment.** No sudo or Docker; `base` and `agentic-arc` are off-limits; `/tmp` is
@@ -811,6 +852,8 @@ recoverable), `brain_list` and `brain_log_session`.
 - **Shared across nodes.** The database is in your home directory. On network filesystems
   (NFS, GPFS, Lustre) the server switches SQLite from WAL to rollback journaling, because WAL's
   shared-memory file is unsafe across nodes.
+- **Facts carry their evidence.** `brain_save` takes `evidence` (the command and its result) and
+  `supersedes` (the id of the fact it replaces). The old one is archived and points to the new one.
 - **No secrets.** It refuses tokens, keys, passwords and credentials in URLs, and tells the agent
   to record where a secret lives instead.
 - **Inspect it yourself:**
@@ -1002,7 +1045,7 @@ Back to Ollama at any time: `inference_backend: ollama`. `--stop` stops whicheve
 | Phone session can't see your files | It's a Cloud Agent | Start the session on your machine instead |
 | Phone can't pick a folder | Outside `kilo_remote_dir` | Widen `kilo_remote_dir`, then `--stop` and restart |
 | Autostart did nothing | Desktop ignores `~/.config/autostart`, or conda not found | Read `~/.agentic-arc/logs/`; set `conda_base` |
-| Model loads but is very slow | CPU offload — model too big for VRAM | `ollama ps` shows the CPU/GPU split. Smaller model, or bigger partition. |
+| Model loads but is very slow | Part of it on the CPU, the prompt re-read every turn, or models swapping | `SCRIPTS/model_check.py <variant>` on the node, with no session working: it shows placement on each card, tokens/s, and whether the prompt is re-read every turn. |
 | Session dies after ~2 hours | Idle-GPU policy | Expected. See above. |
 | `nvidia-smi` finds nothing | Non-GPU partition | Relaunch on a `gpu*` partition |
 | `project root does not exist` | `config.yaml` points somewhere that doesn't exist | Fix `project_root` |
@@ -1010,6 +1053,8 @@ Back to Ollama at any time: `inference_backend: ollama`. `--stop` stops whicheve
 | `sbatch: error: The number of tasks is left blank` | Arc requires `--ntasks` and counts cores with it | Ask for cores with `-N 1 -n <cores>`, not `--cpus-per-task` alone |
 | `Agentic-ARC not found` from a batch job | sbatch runs a copy of the script, so it can't see where the repo is | Submit with the full path to the script, or `AGENTIC_ARC_DIR=/path/to/Agentic-ARC sbatch ...` |
 | Agent indexing hangs | Pointed at large data files | Exclude data directories from indexing |
+| No `[dev-loop]` message or memory briefing in a new session | Plugin not installed, turned off, or Kilo not restarted since | `start_ai_session.sh --status` shows the `dev loop` line; re-run `install_kilo_kit.sh`, then restart kilo remote |
+| The reviewer asks for approval on the phone | It ran a command your project's permissions don't allow | Approve it, or add the command to `.kilo/kilo.jsonc` |
 | A model is missing from Kilo's picker | Not in `kilo.jsonc` (a normal install leaves models alone), or no Ollama variant yet | `install_kilo_kit.sh --models`; check `ollama list` for the variant; restart kilo remote, new session |
 | `brain` missing from `kilo mcp list` | Not registered, or `kilo.jsonc` has a syntax error | Re-run `install_kilo_kit.sh`: it reports a file that doesn't parse. Then restart the session. |
 | `brain` listed but fails to start | The Python it was registered with is gone (e.g. a removed conda env) | Set `brain_python: /usr/bin/python3` in `config.yaml`, then re-run the installer |
@@ -1074,8 +1119,9 @@ Agentic-ARC/
 │   ├── lib_third_party.sh           # pinned sources: lock, fetch-by-commit, cache, patches
 │   ├── lib_colibri.sh               # colibri build/run helpers (per GPU type)
 │   ├── setup_vscode_arc.sh          # one-time: install VS Code + extensions
-│   ├── install_kilo_kit.sh          # one-time (+ after pulls): skills, agents, brain into Kilo
-│   ├── kilo_models.py               # install_kilo_kit.sh --models: add example models to kilo.jsonc
+│   ├── install_kilo_kit.sh          # one-time (+ after pulls): skills, agents, plugin, brain into Kilo
+│   ├── kilo_models.py               # install_kilo_kit.sh --models / --drop-model: Kilo's model list
+│   ├── model_check.py               # placement and speed of a model on this node's cards
 │   ├── third_party.sh               # list / fetch / bump the pinned third-party sources
 │   ├── install_colibri.sh           # optional: build colibri for this GPU type + get a model
 │   ├── start_ai_session.sh          # per-session: Ollama or colibri + kilo remote + VS Code
@@ -1091,6 +1137,9 @@ Agentic-ARC/
     ├── third_party.lock             # every third-party source, pinned to a full commit SHA
     ├── patches/<name>/*.patch       # our changes to third-party sources, applied at install
     ├── eval-template/               # what eval_agents.sh --init copies into a project
+    ├── agents/                      # planner and reviewer, the read-only helpers of dev-loop
+    ├── plugin/dev-loop.ts           # memory briefing at start, reminder to review
+    ├── THIRD_PARTY_NOTICES.md       # licence of the ECC text adapted for the dev loop
     ├── mcp/brain/brain_server.py    # long-term memory MCP server (stdlib Python 3.6+)
     └── skills/<name>/SKILL.md       # our skills (some with scripts/)
 ```

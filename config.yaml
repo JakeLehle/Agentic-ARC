@@ -82,18 +82,17 @@ autostart_vscode: true
 #   qwen3-coder-next    51 GB + 24 KiB/token -> 256K ~ 57 GB (both cards)
 #   qwen4:35b-a3b       24-37 GB + 22 KiB/token -> 256K ~ 30-43 GB,
 #                       1M ~ 47-60 GB (both cards; 1M wants q8_0 KV below)
-#   gemma4:31b          ~20 GB + KV (not measured; check `ollama ps`) -> 128K
-#                       should fit one card; if not, Ollama spreads it over both
+#   gemma4:31b          128K = 41.6 GiB measured on gpu2v100 (both cards)
 # Qwen3.8, Qwen3-Coder-Next and Qwen4 are cheap at long context because only
 # one layer in four keeps a KV cache; the rest use fixed-size linear attention.
-# Qwen4's range: its 37 GB includes a 20B n-gram table (a lookup read a few
-# rows a token) and the vision tower. `ollama ps` after loading shows whether
-# Ollama put them on the card (~37 GB) or left them in RAM (~24 GB).
+# qwen4-256k measured on gpu2v100: 33.5 GiB over both cards. Its 20B n-gram
+# table (a lookup read a few rows a token) is not on the cards; see
+# llama_arg_lazy_mode below.
 model_variants:
   - qwen3.8-128k qwen3.8:27b 131072
   - qwen3-coder-64k qwen3-coder:latest 65536
   - qwen3-coder-next-256k qwen3-coder-next:latest 262144
-  # Qwen4-35B-A3B (Ollama 0.40.21+): 3B active, so as fast as the helper.
+  # Qwen4-35B-A3B (Ollama 0.40.21+): 83-91 tokens/s measured on gpu2v100.
   # Pull first: ollama pull qwen4:35b-a3b
   - qwen4-256k qwen4:35b-a3b 262144
   - qwen4-1m qwen4:35b-a3b 1048576
@@ -101,20 +100,14 @@ model_variants:
   # sessions, not for coding. Pull first: ollama pull gemma4:31b
   - gemma4-128k gemma4:31b 131072
 
-# Loaded at session start, in order, so the first request doesn't pay a cold
-# start. On a 2-GPU node Ollama puts each model on its own card. On gpu1v100
-# list only the workhorse — two models will not both fit on one card, and
-# Kilo calls to the helper would keep evicting it.
+# Loaded at session start, so the first request doesn't pay a cold start.
+# Use ONE model here and for both "model" and "small_model" in kilo.jsonc.
+# qwen4-256k takes 33.5 of 64 GiB on gpu2v100, so a call to a second large
+# model evicts it, and it takes about a minute to load again.
+# On gpu1v100 it does not fit one card: use qwen3.8-128k there.
 # Override on the command line: start_ai_session.sh qwen3-coder-next-256k
 preload_models:
-  - qwen3.8-128k
-  - qwen3-coder-64k
-
-# Qwen4 trial: one model for every Kilo role (a 3B-active MoE, so it has the
-# helper's speed). Replace the two lines above with one of:
-#   - qwen4-256k      # starting point
-#   - qwen4-1m        # takes the whole node; set ollama_env_kv_cache_type: q8_0
-# Then point "model" and "small_model" in kilo.jsonc at the same variant.
+  - qwen4-256k
 
 # Fallback when preload_models is empty.
 default_model: qwen3-coder:latest
@@ -224,6 +217,18 @@ ollama_env_num_parallel: 1
 # (screen -r ollama) that it is actually enabled on the V100s.
 ollama_env_flash_attention: 1
 
+# MODEL FILE IN RAM - llama_arg_<name> becomes LLAMA_ARG_<NAME>, a setting of
+# the llama-server that Ollama starts. By default llama-server leaves a lookup
+# table over 4 GiB (Qwen4's n-gram table) on disk and reads its rows for every
+# token. With models on /work, Qwen4 then wrote about 2 tokens/s on V100s.
+#   lazy_mode: off    load the whole table at the start
+#   load_mode: none   into the server's own RAM, not a view of the file on /work
+# Costs RAM (about the size of the table), no GPU memory. Takes effect when
+# Ollama restarts: start_ai_session.sh --stop, then start. model_check.py shows
+# under "settings" what the running server really got.
+llama_arg_lazy_mode: off
+llama_arg_load_mode: none
+
 # KV CACHE PRECISION — q8_0 halves KV cache memory with little quality loss,
 # which is what lets qwen3.8 reach its full 256K on a single 32 GB card.
 # It is also what lets qwen4-1m fit: ~22 GiB of f16 cache at 1M becomes ~11.
@@ -260,6 +265,12 @@ ollama_env_flash_attention: 1
 # On network filesystems (NFS, GPFS, Lustre) the server switches SQLite to
 # rollback journaling automatically — WAL mode is unsafe across nodes.
 # brain_db: $HOME/.local/share/kilo-brain/brain.db
+
+# The dev-loop plugin (KILO/plugin/dev-loop.ts): loads the memory briefing into
+# each new session, and sends one reminder when a session stops with sizeable code
+# changes no reviewer has seen. false: re-run install_kilo_kit.sh and restart
+# Kilo; the dev-loop skill and its two helper agents stay available.
+kilo_dev_loop: true
 
 # Third-party skills to install, by name from KILO/third_party.lock, where each
 # is pinned to one exact commit. The installer fetches that commit once into

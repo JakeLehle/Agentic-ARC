@@ -9,9 +9,10 @@ reported, not added. Every edit is re-parsed and checked before the file is
 written, and the original is backed up next to it.
 
     kilo_models.py --example KILO/kilo.example.jsonc --config-dir ~/.config/kilo [--check]
+    kilo_models.py ... --drop ollama/NAME      remove that one entry instead of adding
 
 Run through install_kilo_kit.sh --models. Python 3.6+, stdlib only.
-Output lines start with OK, ADD, NOTE or MANUAL (the installer colours them).
+Output lines start with OK, ADD, DROP, NOTE or MANUAL (the installer colours them).
 """
 import argparse
 import json
@@ -102,11 +103,73 @@ def block(entries, pad):
     return out
 
 
+def object_end(text, i):
+    """Index just past the '}' that closes the object opening at i."""
+    depth, n = 0, len(text)
+    while i < n:
+        i2 = _skip(text, i)
+        if i2 != i: i = i2; continue
+        c = text[i]
+        if c == '"': i = _string_end(text, i) + 1; continue
+        if c in "{[": depth += 1
+        elif c in "}]":
+            depth -= 1
+            if depth == 0: return i + 1
+        i += 1
+    return None
+
+
+def save(target, new):
+    backup = "%s.bak-%s" % (target, time.strftime("%Y%m%d-%H%M%S"))
+    shutil.copy2(target, backup)
+    with open(target, "w") as f:
+        f.write(new)
+    return os.path.basename(backup)
+
+
+def drop(target, raw, data, spec, check_only):
+    """Remove one model entry. Everything else must come out identical."""
+    prov, name = spec.split("/", 1)
+    models = ((data.get("provider") or {}).get(prov) or {}).get("models") or {}
+    if name not in models:
+        print("OK %s is not in %s; nothing to remove" % (spec, target)); return
+    for k in ("model", "small_model"):
+        if data.get(k) == spec:
+            print("MANUAL %s is your \"%s\"; point that at another model first. Nothing changed" % (spec, k)); return
+    users = [a for a, d in (data.get("agent") or {}).items() if isinstance(d, dict) and d.get("model") == spec]
+    if users:
+        print("MANUAL agent %s uses %s; change that first. Nothing changed" % (", ".join(users), spec)); return
+    print("DROP %s" % spec)
+    if check_only:
+        print("OK --check: nothing written"); return
+    want = json.loads(json.dumps(data))
+    del want["provider"][prov]["models"][name]
+    if raw == strip_jsonc(raw) and not target.endswith(".jsonc"):
+        new = json.dumps(want, indent=2) + "\n"
+    else:
+        at = find_object(raw, ["provider", prov, "models", name])
+        end = object_end(raw, at) if at is not None else None
+        if end is None:
+            print("MANUAL could not locate %s in %s; nothing changed" % (spec, target)); return
+        start = raw.rindex(json.dumps(name), 0, at)
+        while start > 0 and raw[start - 1] in " \t": start -= 1
+        k = _skip(raw, end)
+        if raw[k:k + 1] == ",": end = k + 1
+        if raw[end:end + 1] == "\n": end += 1
+        new = raw[:start] + raw[end:]
+    try:
+        assert json.loads(strip_jsonc(new)) == want
+    except (AssertionError, ValueError):
+        print("MANUAL automatic edit of %s failed validation; nothing changed" % target); return
+    print("OK removed %s from %s (backup: %s)" % (spec, target, save(target, new)))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--example", required=True)
     ap.add_argument("--config-dir", required=True)
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--drop", metavar="PROVIDER/NAME")
     a = ap.parse_args()
 
     try:
@@ -126,6 +189,8 @@ def main():
     except ValueError as e:
         print("MANUAL %s does not parse (%s) - Kilo may be ignoring it; fix it first" % (target, e))
         return 0
+    if a.drop:
+        drop(target, raw, data, a.drop, a.check); return 0
     mine = data.get("provider") if isinstance(data.get("provider"), dict) else {}
 
     # What is missing, per provider the user already has.
@@ -199,14 +264,11 @@ def main():
         print("MANUAL automatic edit of %s failed validation (%s); nothing changed" % (target, e))
         return 0
 
-    backup = "%s.bak-%s" % (target, time.strftime("%Y%m%d-%H%M%S"))
-    shutil.copy2(target, backup)
-    with open(target, "w") as f:
-        f.write(new)
+    backup = save(target, new)
     n = sum(len(ms) for _, ms in plan)
     print("OK added %d model%s to %s%s (backup: %s)"
           % (n, "" if n == 1 else "s", target, ", comments preserved" if has_comments else "",
-             os.path.basename(backup)))
+             backup))
     return 0
 
 

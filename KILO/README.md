@@ -9,7 +9,8 @@ under setup step 6 and [Skills and long-term memory](../README.md#skills-and-lon
 | `skills/<name>/` | `~/.kilo/skills/<name>/` | `SCRIPTS/install_kilo_kit.sh` |
 | `mcp/brain/brain_server.py` | `~/.kilo/mcp/brain/brain_server.py`, registered as `mcp.brain` in `kilo.jsonc` | `install_kilo_kit.sh` |
 | `AGENTS.global.md` | a marked block in `~/.config/kilo/AGENTS.md` | `install_kilo_kit.sh` |
-| `agents/*.md` (none ship now) | `~/.config/kilo/agents/` | `install_kilo_kit.sh`; agents it installed before (phone-plan, plan) are removed |
+| `agents/*.md` | `~/.config/kilo/agents/` | `install_kilo_kit.sh`; agents it installed before (phone-plan, plan) are removed |
+| `plugin/*.ts` | `~/.config/kilo/plugin/` | `install_kilo_kit.sh`, unless `kilo_dev_loop: false` in config.yaml |
 | `third_party.lock` + `patches/` | selected sources' skills into `~/.kilo/skills/` | `install_kilo_kit.sh` (`kilo_third_party:` in config.yaml) |
 | `eval-template/` | a project's `eval/` | `SCRIPTS/eval_agents.sh --init <project>` |
 
@@ -22,6 +23,7 @@ SCRIPTS/install_kilo_kit.sh              # install / update
 SCRIPTS/install_kilo_kit.sh --check      # report what would change, change nothing
 SCRIPTS/install_kilo_kit.sh --uninstall  # remove skills + server; keep DB and config
 SCRIPTS/install_kilo_kit.sh --models     # add kilo.example.jsonc's models that kilo.jsonc lacks
+SCRIPTS/install_kilo_kit.sh --drop-model ollama/NAME   # remove one model from kilo.jsonc's list
 ```
 
 - **Skills.** Unchanged skills are skipped. Changed ones are moved to `~/.kilo/backups/<timestamp>/`
@@ -67,10 +69,30 @@ description, which every session would otherwise carry.
 ## Agents
 
 Agent files are Markdown with YAML frontmatter (`description`, `mode`, `permission`, ...). The
-body is the system prompt. None ship at the moment: the built-in Code agent with the global
-`AGENTS.md` and the skills covered the work, and the phone-plan agent was retired (Dec 2026). The
-installer still installs any `agents/*.md` you add, and tracks them in `~/.kilo/agents.manifest`
-so it removes only its own.
+body is the system prompt. Two ship, both `mode: subagent`, used by the `dev-loop` skill:
+
+| Agent | Returns | May not |
+|---|---|---|
+| `planner` | a plan: steps with file names, pass/fail checks, risk, open questions | edit, save memories, launch agents, commit, install, submit jobs |
+| `reviewer` | `VERDICT: PASS`, `FIX` or `BLOCKED`, each check's result, defects with line and trigger | the same |
+
+Neither names a model, so they use the session's. Their `permission` block wins over the project's
+where both match. Commands neither mentions follow the project's rules. The installer tracks its
+files in `~/.kilo/agents.manifest` and touches no others.
+
+## Plugin
+
+`plugin/dev-loop.ts` runs inside Kilo (tested with 7.8.40), tracked in `~/.kilo/plugins.manifest`:
+
+- **Session start:** runs `brain_server.py --cli context <repo> --max-chars 12000` once and adds the
+  result to the main session's instructions. It is not refreshed during the session, so the prompt
+  cache stays valid. If it fails, the instructions say so and the agent calls `brain_context`.
+- **Session goes idle:** if at least 2 code files or more than 20 lines changed since the last
+  `reviewer` run, sends a `[dev-loop]` message. At most 2 per user message; none after stop or an error.
+  `.md`, `.txt`, `.csv`, `.kilo/` and `memory-bank/` don't count.
+- **Compaction:** asks the summary to keep the plan file and the unreviewed files.
+
+The limits are constants at the top of the file. Counts live in memory, so a Kilo restart clears them.
 
 ## Skills
 
@@ -114,7 +136,7 @@ ranked search (with a LIKE fallback). MCP over stdio. Kilo starts it with each s
 |---|---|
 | `brain_context` | briefing: cluster and tool facts, preferences, gotchas, this project, open todos, recent sessions |
 | `brain_search` | ranked keyword search |
-| `brain_save` | store one fact; exact duplicates merge, overlapping ones are flagged |
+| `brain_save` | store one fact, with `evidence`; `supersedes: <id>` archives the fact it replaces. Exact duplicates merge, overlapping ones are flagged |
 | `brain_update` | correct a fact by id |
 | `brain_forget` | archive (soft delete; recoverable) |
 | `brain_list` | browse by category or project |
@@ -133,11 +155,14 @@ assignments and credentials in URLs.
 | `BRAIN_JOURNAL` | `auto` | `auto`: WAL on local disks, DELETE on NFS/GPFS/Lustre/BeeGFS; or force `wal` / `delete` |
 | `BRAIN_ALLOW_SECRETS` | unset | `1` disables the secret filter (not recommended) |
 
+Version 1.2.0 adds the `evidence` and `superseded_by` columns the first time it opens an older
+database. Existing entries are unchanged, and an older server can still use the file.
+
 Command line, against the same database:
 
 ```bash
 B=~/.kilo/mcp/brain/brain_server.py
-python3 $B --cli stats | context [project] | search "<words>" | list [category]
+python3 $B --cli stats | context [project] [--max-chars N] | search "<words>" | list [category]
 python3 $B --cli add <category> "<text>" [project]
 python3 $B --cli forget <id> [--hard] | restore <id>
 python3 $B --cli export > backup.json ; python3 $B --cli import backup.json
