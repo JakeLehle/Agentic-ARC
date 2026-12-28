@@ -156,15 +156,18 @@ aa_export_ollama_env() {
     local var suffix target
     AA_OLLAMA_EXPORTED=()
     while IFS= read -r var; do
-        suffix="${var#CFG_OLLAMA_ENV_}"
-        target="OLLAMA_${suffix}"
+        case "${var}" in
+            CFG_OLLAMA_ENV_*) suffix="${var#CFG_OLLAMA_ENV_}"; target="OLLAMA_${suffix}" ;;
+            # llama_arg_*: settings of the llama-server that Ollama starts.
+            *)                target="${var#CFG_}" ;;
+        esac
         if [[ -n "${!target:-}" ]]; then
             AA_OLLAMA_EXPORTED+=("${target}=${!target} (from environment)")
         else
             export "${target}=${!var}"
             AA_OLLAMA_EXPORTED+=("${target}=${!var}")
         fi
-    done < <(compgen -v | grep '^CFG_OLLAMA_ENV_' | sort)
+    done < <(compgen -v | grep -E '^CFG_(OLLAMA_ENV|LLAMA_ARG)_' | sort)
 }
 
 # --- ollama endpoint ---------------------------------------------------------

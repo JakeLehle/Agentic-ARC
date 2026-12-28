@@ -18,10 +18,11 @@ repo is at, put it in the memory bank.
 ## Start of every task
 
 1. Project name = the repo folder name, lowercase (e.g. `clustercatcher`).
-2. Call `brain_context` with that project.
+2. If a "Long-term memory briefing" is already in your instructions, that is it. Otherwise call
+   `brain_context` with that project.
 3. Read `AGENTS.md`, `TASKS.md` and the end of `memory-bank/progress.md` if they exist.
 4. Use what is already known. Don't rediscover it.
-5. If memory disagrees with reality, **reality wins**. Verify it, then `brain_update` or `brain_forget`.
+5. If memory disagrees with reality, **reality wins**. Verify it, then save the new fact with `supersedes: <old id>`.
 
 ## When to save (`brain_save`, one fact per call)
 
@@ -39,12 +40,21 @@ Write each fact so it stands alone, with exact names, paths, versions and comman
 - Bad: "fixed the env issue"
 - Good: "sra-tools fasterq-dump fails 'disk-limit exceeded' on /tmp; set `vdb-config` cache to /work/$USER/ncbi"
 
+Give `evidence` for anything you checked: the command and its key result, a job id, or a file, e.g.
+`squeue -o %l on gpu2v100 -> 3-00:00:00`. A fact without evidence is a hint: check it before relying on it.
+
 Importance: 3 = breaks things or affects safety, 2 = normal, 1 = minor. Add 1-3 tags.
 
 **Never save:** secret values (save *where* they live), transient state, raw logs, guesses,
 or things that are obvious from the code.
 
-If `brain_save` lists an overlapping memory, update that one instead of adding a duplicate.
+## Keeping it true
+
+- **The fact changed** (new version, new path, better fix): `brain_save` the new one with
+  `supersedes: <old id>`. The old one is archived and points to its replacement.
+- **The wording was wrong or incomplete:** `brain_update` the same id.
+- **No longer matters** (a finished todo): `brain_forget`.
+- If `brain_save` lists an overlapping memory, settle it now with one of these. Don't leave two.
 
 ## End of every task
 
@@ -54,4 +64,5 @@ Run the `session-handoff` skill. It updates the memory bank, commits, and calls 
 
 - "What do you know about X?": `brain_search`, then answer and cite the ids.
 - "Remember ...": `brain_save`.
-- "That's wrong" / "forget ...": `brain_search`, then `brain_update` or `brain_forget`.
+- "That's wrong" / "forget ...": `brain_search`, then save the correction with `supersedes`, or
+  `brain_forget`.

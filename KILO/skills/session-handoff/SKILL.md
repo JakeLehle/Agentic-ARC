@@ -37,7 +37,8 @@ If it shows **< 20 min**, stop starting new work and do this handoff now.
    git commit -m "<type>: <summary>"
    ```
    Push only if the user has allowed it for this project. Otherwise tell them it's ready to push.
-6. **brain**: save any new cross-project facts (`brain_save`), then call `brain_log_session` with
+6. **brain**: save any new cross-project facts (`brain_save` with `evidence`), `brain_forget` finished
+   todos, then call `brain_log_session` with
    the summary, outcome, `changes` (envs created, jobs submitted, files written outside the repo)
    and `next_steps`.
 7. **Running jobs**: list them (`squeue -u $USER`) in progress.md and the session log, with

@@ -210,6 +210,18 @@ report_agent_kit() {
     printf '  skills:    %s of %s current (%s)\n' "${n_ok}" "${n_repo}" "${skills_dir}"
     [[ ${#stale[@]} -gt 0 ]] && warn "missing or out of date: ${stale[*]} — re-run install_kilo_kit.sh"
 
+    # dev-loop helpers: the planner and reviewer agents, and the plugin unless it is off
+    local f want=() old=()
+    for f in "${kit_dir}"/agents/*.md; do [[ -f "${f}" ]] && want+=("agents/$(basename "${f}")"); done
+    aa_is_true "$(aa_cfg kilo_dev_loop true)" && want+=(plugin/dev-loop.ts)
+    for f in "${want[@]}"; do cmp -s "${kit_dir}/${f}" "${cfg_dir}/${f}" || old+=("${f}"); done
+    if [[ ${#old[@]} -eq 0 ]]; then
+        printf '  dev loop:  planner, reviewer, reminder plugin %s\n' \
+            "$(aa_is_true "$(aa_cfg kilo_dev_loop true)" && echo on || echo off)"
+    else
+        warn "dev loop missing or out of date: ${old[*]} — re-run install_kilo_kit.sh"
+    fi
+
     if [[ ! -f "${server}" ]]; then
         warn "brain memory server not installed — re-run install_kilo_kit.sh"
         return 0
@@ -411,6 +423,18 @@ if [[ "${BACKEND}" == ollama ]]; then       # ---- Ollama: until the matching 'f
 say "Ollama"
 if aa_ollama_serving; then
     ok "already serving at ${OLLAMA_URL}"
+    # It keeps the settings it was started with. Say so if config.yaml changed.
+    running_env="$(cat $(pgrep -u "$(id -u)" -x ollama | sed 's#.*#/proc/&/environ#') \
+                   2>/dev/null </dev/null | tr '\0' '\n')"
+    if [[ -n "${running_env}" ]]; then
+        for entry in "${AA_OLLAMA_EXPORTED[@]}"; do
+            entry="${entry%% (from environment)}"
+            grep -qxF -- "${entry}" <<< "${running_env}" && continue
+            warn "the running server does not have ${entry}"
+            stale=1
+        done
+        [[ -n "${stale:-}" ]] && warn "to apply it: $(basename "$0") --stop, then start again"
+    fi
 elif [[ "${MODE}" == status ]]; then
     warn "not running"
 else
