@@ -6,8 +6,12 @@ our own files.
 ## ECC (https://github.com/affaan-m/ECC, v2.2.3)
 
 `agents/planner.md`, `agents/reviewer.md` and `skills/dev-loop/SKILL.md` adapt ideas and some wording
-from its `planner`, `code-reviewer` and `silent-failure-hunter` agents and its `orch-pipeline` and
-`loop-design-check` skills.
+from its `planner`, `code-reviewer` and `silent-failure-hunter` agents and its `orch-pipeline`,
+`orch-fix-defect`, `orch-refine-code`, `search-first` and `loop-design-check` skills.
+`agents/python-expert.md`, `performance-expert.md` and `cleanup-expert.md` take ideas from its
+`python-reviewer`, `performance-optimizer` and `refactor-cleaner` agents.
+`skills/literature-search/` adapts `scientific-db-pubmed-database` and
+`scientific-thinking-literature-review`; `skills/gget/SKILL.md` adapts `scientific-pkg-gget`.
 
 ```
 MIT License

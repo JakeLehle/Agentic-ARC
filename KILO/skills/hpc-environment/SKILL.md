@@ -32,7 +32,7 @@ come from a short batch job, not this session:
 ## 3. Key facts to keep in mind
 
 - **Walltime**: the session dies when it ends. Check it with `squeue -h -j $SLURM_JOB_ID -o %L`
-  and run `session-handoff` when it's under 20 min.
+  and run `session-handoff` one hour before the end.
 - **Idle-GPU policy**: Arc kills GPU jobs after ~2 h of GPU inactivity. Your own model inference is
   the GPU load. Don't wait idle on long commands; send long work to `sbatch` (`slurm-jobs` skill).
   **Never** generate synthetic GPU load.

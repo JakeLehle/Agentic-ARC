@@ -133,6 +133,13 @@ body() {   # body <task.md> — the prompt (everything after the header)
 
 CONDA_ENV="$(conf conda_env '')"
 MODEL="${MODEL:-$(conf model '')}"
+# On a node started for one model, Kilo runs every other name on that one too, and the
+# results would carry the wrong name.
+if [[ "${MODEL}" == ollama/* && "${KILO_CONFIG_CONTENT:-}" == *"\"${MODEL#ollama/}\":{\"id\":"* ]]; then
+    bad "this node runs ollama/${AGENTIC_ARC_MODEL:-another model}, not ${MODEL}, for every request"
+    bad "start it with that model first: start_ai_session.sh --restart ${MODEL#ollama/}"
+    exit 1
+fi
 WORK="$(conf work_dir "/work/${AA_USER}/tmp/agent-eval")"
 [[ -d "$(dirname "${WORK}")" ]] || WORK="${TMPDIR:-/tmp}/agent-eval-${AA_USER}"
 LABEL="${LABEL:-$(date +%Y%m%d-%H%M)}"

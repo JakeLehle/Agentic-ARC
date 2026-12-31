@@ -11,14 +11,29 @@ Projects are bioinformatics pipelines (click CLI + Snakemake + per-rule conda en
    memory-bank/progress.md.
 2. `brain_search` before re-investigating anything. `brain_save` durable facts as you
    learn them, with `evidence`; use `supersedes` when a fact replaces an old one.
-3. Check walltime: `squeue -h -j $SLURM_JOB_ID -o %L`. Under 20 min, run `session-handoff` now.
+3. Time: know when this node ends (it is in your instructions, or `squeue -h -j $SLURM_JOB_ID -o %L`) and
+   compare before starting anything long. **One hour before the end, save everything first:**
+   `session-handoff` in full. A `[walltime]` message reminds you; do not wait for it. Commit after each
+   finished step, so nothing depends on the last hour.
 4. Finish with `session-handoff` (memory bank, commit, `brain_log_session`).
+5. If the last session was cut off (progress.md lags behind the files), read the newest
+   `~/.agentic-arc/saves/<project>-*/latest/STATE.md`.
 
 ## Dev loop
 For any change over one code file or about 20 lines, or that alters results, use the `dev-loop` skill:
 plan with pass/fail checks -> implement -> test -> `reviewer` -> save lessons. Smaller changes: just
 make them and run their check. Risky ones (results, data, envs, long jobs): plan, then wait for OK.
-`planner` and `reviewer` are read-only helpers launched with the `task` tool.
+Helpers, launched with the `task` tool: `planner` and `reviewer` for every such change; `python-expert`,
+`r-expert`, `shell-expert`, `snakemake-expert`, `performance-expert`, `cleanup-expert` for a piece that needs
+one; `memory-keeper` for old decisions and for filing lessons. The skill says when.
+
+Keep the user's goal in view. The plan file (or TASKS.md) says where you are: tick steps as you finish them.
+Every 100 tool calls, or earlier when nothing new comes, a `[progress-check]` message shows your request and
+what was measured. Answer it honestly and briefly in the plan file, then go on in the same turn, or change
+course if you are not getting closer. Do not re-read what is still in this chat or repeat a command that has
+nothing new to say. Waiting for a job is not a loop, but do not sit and poll: call `schedule_wakeup` (a delay, and a prompt that
+says what to check), end your turn, and repeat until it is done.
+`[progress-check]`, `[dev-loop]` and `[walltime]` messages come from plugins: follow them.
 
 ## Skills
 - `dev-loop`: any normal or risky code change
@@ -29,6 +44,8 @@ make them and run their check. Risky ones (results, data, envs, long jobs): plan
 - `snakemake-pipelines`: changing rules, scripts, config or CLI; Snakemake 7 vs 8
 - `test-pipeline`: verify a project or change (tiers: static -> dry run -> tiny data -> sbatch)
 - `debug-pipeline`: a run or job failed
+- `literature-search`: papers, PMIDs, literature reviews, checking that a citation is real
+- `gget`: quick lookups for a few genes or sequences (Ensembl IDs, sequences, small BLAST, enrichment)
 - `slurm-jobs`: anything long or heavy goes to sbatch, not this session
 - `house-style`: when writing code or docs in the user's projects
 - `jakes-voice`: any prose Jake will put his name on: paper, grant, fellowship, aims, biosketch,

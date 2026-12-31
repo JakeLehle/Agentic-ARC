@@ -60,7 +60,17 @@ each rule as its own job:
   or put these in a profile (`--profile profiles/slurm`).
 - For small pipelines, a single job with `--cores $SLURM_CPUS_PER_TASK` is often simplest.
 
-## Monitor (don't sit and poll)
+## Monitor (schedule it, don't sit and poll)
+
+While a job runs, do other work. When there is none, call `schedule_wakeup` and end your turn:
+
+- `delay`: about a tenth of the expected runtime, 5 to 60 minutes. Shorter for the first check, because jobs
+  that fail usually fail early.
+- `prompt`: everything the next you needs: job ID, log path, what "done" and "failed" look like, what to do
+  in each case, and "if it still runs, schedule the next check".
+
+Each check: state and last log lines, one line to the user only if something changed, then the next wakeup.
+You can repeat this as often as the job needs. `cron_create` does the same at fixed times. Stop scheduling once the job has ended.
 
 ```bash
 squeue -u $USER -o '%.10i %.12P %.25j %.2t %.10M %.10L %R'   # state, elapsed, time left, reason

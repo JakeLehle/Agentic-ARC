@@ -33,7 +33,9 @@ unpublished work.
   is measured rather than guessed
 - Optionally, much bigger models through [colibri](https://github.com/JustVugg/colibri),
   which keeps most of a large model in RAM and leaves GPU memory for a long context
-- One command (or no command, with autostart) to bring the whole session up
+- One command (or no command, with autostart) to bring the whole session up, or a batch job that
+  waits for a GPU node, starts everything the moment it gets one and messages your phone
+- Every project saved one hour before a node's time is up, and agents that check their own progress against your request
 - One file, `config.yaml`, that configures everything
 
 ---
@@ -284,8 +286,11 @@ This gives the agent its skills and long-term memory (see
 [Skills and long-term memory](#skills-and-long-term-memory)):
 
 - copies the skills in `KILO/skills/` to `~/.kilo/skills/`
-- installs the `planner` and `reviewer` helper agents to `~/.config/kilo/agents/` and the dev-loop
-  plugin to `~/.config/kilo/plugin/` (see [The dev loop](#the-dev-loop))
+- installs the helper agents to `~/.config/kilo/agents/` and three plugins to
+  `~/.config/kilo/plugin/` (see [The dev loop](#the-dev-loop), [When an agent loops](#when-an-agent-loops)
+  and [Saved before the time is up](#saved-before-the-time-is-up))
+- adds `"interleaved"` to the thinking models in your `kilo.jsonc` that lack it, so that the model gets
+  its own earlier reasoning back
 - installs the `brain` memory server to `~/.kilo/mcp/brain/` and registers it in
   `~/.config/kilo/kilo.jsonc`. It edits the file in place, so **your comments survive**.
   The original is backed up first, and if the edited file doesn't validate, nothing is written.
@@ -316,7 +321,9 @@ This:
 - waits for it to come up, verifies your models are visible, and reports the server
   version
 - creates any missing context-length variants
-- preloads the models in `preload_models` so your first request isn't slow
+- picks the model for the node and the number of projects you asked for
+  ([Several projects on one node](#several-projects-on-one-node)), loads it so your first request
+  isn't slow, and makes it Kilo's default model there
 - reports whether the agent kit is installed and matches this checkout (after a `git pull`,
   it tells you to re-run `install_kilo_kit.sh`), and how many memories `brain` holds
 - starts `kilo remote` in a second `screen` session, so your phone can reach the node
@@ -325,12 +332,84 @@ This:
 Options:
 
 ```bash
+start_ai_session.sh --slots 2            # two projects at once
+start_ai_session.sh --restart --slots 2  # the same, when a session is already running
 start_ai_session.sh --status             # report, change nothing
 start_ai_session.sh --headless           # Ollama + kilo remote, no editor
 start_ai_session.sh --no-remote          # no phone access
+start_ai_session.sh --notify             # message your phone when it is ready (or failed)
 start_ai_session.sh --stop               # stop kilo remote and Ollama
 start_ai_session.sh qwen3-coder-next-256k   # preload only this model
 ```
+
+#### Several projects on one node
+
+A **slot** is one context window in GPU memory. `slots:` in `config.yaml`, or `--slots` for one
+session, says how many projects you want to work on at once. The start script does the rest:
+
+| Node | 1 slot (default) | 2 slots | 3 or 4 slots | 5 to 8 slots |
+|---|---|---|---|---|
+| `gpu4v100` | 1M | 512K each | 256K each | 128K each |
+| `gpu2v100` | 512K | 256K each | 128K each | too many |
+
+The GPU memory of the node sets how much context fits in total (1M on `gpu4v100`, 512K on `gpu2v100`),
+and the slots share it. The sizes are the variants `qwen4-1m`, `qwen4-512k`, `qwen4-256k` and
+`qwen4-128k`; the start script creates a missing one, which takes no extra disk space. The window is
+fixed while the server runs: to change it, restart with another number of slots.
+
+- **Windows are separate.** A chat that fills its own window compacts; it can't take room from another.
+- **Speed is shared.** Two busy chats each write slower than one alone. A chat beyond the last slot
+  waits until a slot is free, which looks like a stall.
+- **One model per node.** Every chat and helper runs on the model the node was started with, whatever
+  model it names; the app shows the others as "(this node runs qwen4-256k)". Otherwise Ollama loads
+  what each one asks for, and two chats can throw each other's model out at every turn. That includes
+  helpers: Kilo remembers the model last picked for an agent, above any setting.
+  - A chat continues with the window of the node it is opened on. If it is already longer, Kilo
+    compacts it first. To keep a long one whole, open it on a node with fewer slots.
+  - For another model on the whole node: `start_ai_session.sh --restart gemma4-128k`.
+  - For two at once, if both fit: name the second in `preload_models`, e.g. `auto` and `gemma4-128k`.
+    A named model is left alone.
+- **Memory does not fill up as chats grow.** The whole window of every slot is set aside when the
+  model loads. If it loaded with `100% GPU`, it fits.
+- **Changing it.** With desktop autostart the session is already up when you log in, so set `slots:`
+  before you open the desktop, or use `--restart --slots 2`. A restart stops the chats in progress;
+  they are saved and can be reopened. A plain re-run changes nothing.
+- **Other choices.** Name a size to set it yourself: `start_ai_session.sh --restart --slots 2 qwen4-256k`.
+  `auto_total_context` in `config.yaml` changes the total that is shared. A model name in `preload_models` instead of `auto` turns the choice off.
+
+**How much memory it takes.** Measured with `nvidia-smi` (December 2026):
+
+| Node | Slots | GPU memory |
+|---|---|---|
+| `gpu2v100` | 1 × 256K | 34 of 64 GiB |
+| `gpu4v100` | 1 × 256K | 45 of 128 GiB |
+| `gpu4v100` | 2 × 256K | 59 of 128 GiB |
+
+Each 256K holds 7.5 GiB of cache, whichever slot it belongs to. On top of that every card needs working
+memory, which grows with the size of one window. The splits of 1M on `gpu4v100` therefore need about
+the same as 1 × 1M, which runs there. 2 × 1M most likely does not fit. After a start with a new size,
+`ollama ps` must say `100% GPU`; the start script warns if not.
+
+**The practical limit is reading time.** A chat that continues is not read again: its prompt stays in
+the slot or in the RAM cache. After a restart, or on another node, all of it is. At the 816 tokens/s
+measured on `gpu2v100` with a short prompt, 100K tokens take at least 2 minutes, 200K at least 4, and
+twice that when two chats are read together. Kilo itself gives up after 5 minutes without a first
+word, shows "Considering" with no error, and tries again. The start script raises that to an hour.
+
+Measure your own node, with no Kilo session working:
+
+```bash
+SCRIPTS/model_check.py --chats 2
+```
+
+It grows that many chats together to 10, 20, 40 and 75% of the window and reports the memory on each
+card, how long reading a whole chat of that size takes, how soon the next turn starts, and the writing
+speed. It stops after about 20 minutes (`--minutes`); `--sizes 100000,200000` picks the sizes.
+
+The default model reaches Kilo through the environment (`KILO_CONFIG_CONTENT`), not `kilo.jsonc`,
+because all nodes share that file. It wins over the `model` lines in `kilo.jsonc` and in a project.
+Before running `kilo` by hand in a terminal, load the same
+setting with `source ~/.agentic-arc/kilo-env.$(hostname -s).sh`.
 
 **Smoke test:** in the Kilo panel, ask the agent to run `hostname`. It should return your
 compute node's name, confirming its terminal tool calling executes on the node. Then:
@@ -371,9 +450,48 @@ Kilo's cloud on Kilo's hosted models. They cannot see your node, your files, or 
 Ollama models. If a session isn't touching your code, check that its destination is your
 machine.
 
+### A node that starts itself
+
+For a node you wait a day for, submit a batch job instead of a portal desktop:
+
+```bash
+sbatch ~/Agentic-ARC/SCRIPTS/gpu_node.sbatch
+```
+
+It asks for `gpu4v100` for 72 hours (`-p gpu2v100` or `-t 24:00:00` before the script name change
+that; `--slots 2` after it is passed on). When SLURM grants the node, it messages your phone, starts the
+model server and `kilo remote` with the default model, and messages again when the model is loaded, or
+when it did not load. Then open the Kilo app. If the start fails the job stays up, so you can fix it
+without queueing again: `srun --jobid <job> --overlap --pty bash`. `scancel <job>` gives the node back.
+Logs: `~/.agentic-arc/logs/node-<job>.log` and `watch-<job>.log`.
+
+**Phone messages.** Once:
+
+```bash
+~/Agentic-ARC/SCRIPTS/notify.sh --setup
+```
+
+It prints a random topic name; subscribe to it in the free **ntfy** app (iPhone or Android), then run
+`notify.sh --test`. These are push messages, not SMS: AT&T, T-Mobile and Verizon have closed or are
+closing their free e-mail-to-text gateways. The topic works like a password, and the messages pass
+through ntfy.sh, so they name the node and the hours left, never a project. `--setup email ADDRESS`
+and `--setup command 'CMD'` are the alternatives. The setting lives outside the repo.
+
+**Work that starts by itself.** Queue it while you wait for the node:
+
+```bash
+~/Agentic-ARC/SCRIPTS/queue_work.sh add /work/$USER/my-project "Finish phase 2 of TASKS.md"
+```
+
+Queued tasks run one at a time as normal Kilo chats. They start about two minutes after the node is up;
+once you have used the node yourself, only after its GPUs have been idle for 30 minutes. None start in the
+last 90 minutes of the job. Nobody is there
+to approve anything, so whatever your permissions would ask about is refused and the agent goes on without
+it. Queue work it may do alone. `queue_work.sh list` and `remove N` manage the queue.
+
 ### Launching without a computer
 
-Install autostart once:
+The other way is a portal desktop. Install autostart once:
 
 ```bash
 ~/Agentic-ARC/SCRIPTS/start_ai_session.sh --install-autostart
@@ -387,7 +505,8 @@ So the whole flow from a phone is:
 
 1. Open `portal.arc.utsa.edu` in the phone's browser and launch an Arc Virtual Desktop on
    `gpu2v100`
-2. Wait a minute or two once it shows **Running** — no need to open the desktop
+2. Wait for the "ready" message, or a minute or two once it shows **Running** — no need to open
+   the desktop
 3. In the Kilo app, start a session on your machine
 
 If nothing appears, read the log above. Autostart depends on the desktop environment
@@ -440,7 +559,10 @@ And the model-related keys:
 | `ollama_bin` | A specific Ollama binary; unset = the conda env's, else the module |
 | `ollama_models_dir` | Model store for `ollama_bin` (the module's location by default) |
 | `model_variants` | `<variant> <base> <context>` lines; created at startup |
-| `preload_models` | Loaded at startup, each onto its own GPU where they fit |
+| `slots` | Projects at once, each with its own context window (`--slots` for one session) |
+| `auto_model` | The model `auto` stands for; its window follows the node and the slots |
+| `auto_total_context` | Context shared by the slots, in tokens (default: 1048576 from 100 GiB of GPU memory, 524288 from 50) |
+| `preload_models` | Loaded at startup; `auto` picks for the node, a name is loaded everywhere |
 
 The agent-kit keys (all optional; commented out in `config.yaml`). As with `ollama_env_*`,
 an environment variable that is already set wins:
@@ -452,6 +574,10 @@ an environment variable that is already set wins:
 | `brain_python` | `/usr/bin/python3` if 3.6+ | Python that runs the memory server (`BRAIN_PYTHON`) |
 | `brain_db` | `~/.local/share/kilo-brain/brain.db` | Memory database; home is shared, so one serves every node (`BRAIN_DB`) |
 | `kilo_dev_loop` | `true` | The dev-loop plugin: memory briefing at session start, one reminder when code went unreviewed. Re-run the installer after changing it |
+| `kilo_progress_check` | `true` | The progress-check plugin ([When an agent loops](#when-an-agent-loops)). Re-run the installer after changing it |
+| `kilo_progress_every` | `100` | Tool calls between two routine checks; `0` = only the early ones |
+| `kilo_walltime` | `true` | The walltime plugin ([Saved before the time is up](#saved-before-the-time-is-up)). Re-run the installer after changing it |
+| `node_watch` | `true` | Run `node_watch.sh` with each session: phone messages, back-up saves, idle warning, queued work |
 
 Third-party skills:
 
@@ -523,7 +649,7 @@ slows to a crawl (`ollama ps` then shows a CPU share).
 | `qwen3.8:27b` | 18 GB | 64 KiB | 128K (~26 GB); 256K with q8_0 KV |
 | `qwen3-coder:30b` | 19 GB | 96 KiB | 64K (~25 GB); 128K is too tight |
 | `qwen3-coder-next` | 51 GB | 24 KiB | two cards, 256K (~57 GB) |
-| `qwen4:35b-a3b` | 24-37 GB | 22 KiB | two cards: 256K measured at 33.5 GiB; 1M estimated at ~50 GiB |
+| `qwen4:35b-a3b` | 24-37 GB | 30 KiB | two cards: 256K measured at 33.5 GiB; 1M runs on `gpu4v100` |
 | `gemma4:31b` | ~20 GB | - | two cards: 128K measured at 41.6 GiB (writing model) |
 
 Qwen3.8, Qwen3-Coder-Next and Qwen4 are hybrids: only one layer in four is ordinary attention
@@ -535,7 +661,8 @@ whole prompt; later turns reuse Ollama's prompt cache, so only new tokens are pr
 
 ### Recommended tiers
 
-**Default since December 2026: `qwen4-256k` for every Kilo role on `gpu2v100`** (next section).
+**Default since December 2026: Qwen4 for every Kilo role.** Its window follows the node and the number
+of slots (table in "Several projects on one node").
 One model means nothing gets evicted. More cards add memory, not speed. The tiers below are for
 `gpu1v100`, or for comparing models.
 
@@ -568,8 +695,8 @@ thinking, vision and a **1M-token native context**. It replaces both tiers with 
 on `gpu2v100` with the settings below: **83-91 tokens/s writing, 816 tokens/s reading**.
 
 - Ollama tag `qwen4:35b-a3b` (37 GB). Variants `qwen4-256k` and `qwen4-1m` are in
-  `config.yaml`. `install_kilo_kit.sh --models` adds them to `kilo.jsonc`. Preload one of
-  them alone and point both Kilo roles at it.
+  `config.yaml`. `install_kilo_kit.sh --models` adds them to `kilo.jsonc`. The start script
+  loads one of them and points both Kilo roles at it.
 - On `gpu2v100`, `qwen4-256k` uses 33.5 GiB over both cards (December 2026). It does not fit
   `gpu1v100`.
 - The 37 GB includes a 20B **n-gram table**, a lookup the model reads a few rows of per
@@ -594,7 +721,8 @@ ollama pull gemma4:31b
 ~/Agentic-ARC/SCRIPTS/install_kilo_kit.sh --models     # adds gemma4-128k to kilo.jsonc
 ```
 
-Pick it per session in the app; it is not a Kilo role default.
+Start the node with it: `start_ai_session.sh --restart gemma4-128k`. On a node started for another
+model, picking it in the app runs that model instead (see "Several projects on one node").
 
 Why this one (December 2026):
 
@@ -624,7 +752,7 @@ Scientific writing depends more on discipline than on the model: no invented cit
 claims tied to your data, your own voice. Those rules live with the coding agent, not in a
 separate agent: the global `AGENTS.md` forbids invented facts (gaps become `[ADD: ...]`), and the
 `jakes-voice` skill carries your voice profile, AI-tell count and claim ladder. Use any model
-with it; switch the session to `gemma4-128k` when the work is mostly prose.
+with it; start the node with `gemma4-128k` when the work is mostly prose.
 
 ### Changing a model's context
 
@@ -693,6 +821,9 @@ Work with it instead:
   agent that keeps working keeps the GPU busy
 - Request realistic walltime; a 72-hour request you abandon after an hour helps nobody
 - Make resumption cheap, so losing a session costs minutes
+- Queue real work with `queue_work.sh`; it runs when the GPUs fall idle, overnight for example
+- Set up phone messages: after 75 idle minutes you are warned, while there is still time to give the
+  agent something to do
 - For long non-interactive runs, use `sbatch` — batch jobs generate continuous load and
   the idle policy never fires
 
@@ -767,10 +898,34 @@ editing it.
 1. **End each session** by asking the agent to run its `session-handoff` skill. It ticks off
    `TASKS.md`, appends to `progress.md` (what changed, what was verified, what's open, what's next),
    records decisions, commits the specific files it changed, saves new cross-project facts to
-   `brain`, and lists any SLURM jobs still running. The agent also checks walltime and does this
-   on its own when under 20 minutes remain.
+   `brain`, and lists any SLURM jobs still running. The agent also does this on its own one hour
+   before the job ends.
 2. **Push before your walltime expires.** Every time. Agents commit, but push only where a
    project's `AGENTS.md` says they may.
+
+### Saved before the time is up
+
+The rule for every agent is to save in full one hour before the job ends. So that nothing depends on a
+model remembering it, three things happen without one:
+
+- Each new chat is told when the node's time is up, as a clock time.
+- With 60 minutes left, `save_state.sh` records every project used on the node, and the chats of the
+  last 24 hours (five at most) each get one `[walltime]` message: save first, then go on in small steps.
+  A second record is made at 15 minutes. If Kilo hangs, `node_watch.sh` makes the records.
+- Your phone gets a message at one hour.
+
+A record is `~/.agentic-arc/saves/<project>-<number>/<time>/STATE.md` (`latest` points at the newest):
+branch, commits, changed files, open tasks and plan steps, last progress notes, running jobs and the end
+of each chat. In a git project all uncommitted and new files also go into a hidden commit,
+`refs/agentic-arc/autosave/<time>`, without touching your branch, index or files. `STATE.md` gives the
+command to get them back. Left out, and listed there: ignored files, files over 5 MB, and names that look
+like passwords or keys. A project without git gets the write-up only. To make a record any time:
+
+```bash
+~/Agentic-ARC/SCRIPTS/save_state.sh /work/$USER/my-project
+```
+
+`kilo_walltime: false` and `node_watch: false` turn these off.
 
 ---
 
@@ -784,29 +939,91 @@ You can also name a skill directly: *"use the test-pipeline skill"*.
 
 For any change beyond one code file or about 20 lines, the Code agent follows the `dev-loop` skill:
 
-1. **Plan.** It writes a short plan file in `.kilo/plans/` with checks: commands that plainly pass or
-   fail. In unfamiliar code it can ask the read-only `planner` first. If the change is risky
+1. **Plan.** The read-only `planner` studies the code and drafts a plan; the agent corrects it and writes
+   it to `.kilo/plans/` with checks: commands that plainly pass or fail. If the change is risky
    (scientific results, data, envs, long jobs) it stops and waits for your OK.
 2. **Implement and test.** One step at a time, running the checks. It may not weaken a check to pass.
+   Bugs start with a test that fails, refactors with tests that pass.
 3. **Review.** It launches the read-only `reviewer`, which starts with an empty context, reads the diff,
    reruns the checks and reports defects. Each needs a line number and an input that goes wrong; finding
    nothing is a fine result. After three rounds without a pass the agent stops and asks you.
 4. **Learn.** It saves what would help next time to `brain`, with how it was checked.
 
-You still talk to one agent in one session. `planner` and `reviewer` are child sessions it opens with
+You still talk to one agent in one session. The helpers are child sessions it opens with
 Kilo's `task` tool; each sends its own prompt to the same model and returns a report. They run one
-after another on the single model slot (`ollama_env_num_parallel: 1`). llama-server keeps the main
-session's prompt in system RAM meanwhile (up to 8 GiB by default), so no extra GPU memory is needed.
+after another, so a project still needs only one slot. llama-server keeps the main session's prompt in
+system RAM meanwhile. The start script allows 32 GiB for that, or a quarter of the job's RAM if that is
+less (`llama_arg_cache_ram`): a prompt over the limit is dropped and has to be read again.
 
 A small plugin covers what a model tends to forget: it puts the memory briefing in each new session,
 and when a session stops with unreviewed changes it sends one message starting `[dev-loop]` (two at
 most per message of yours, none after you press stop). It counts edits made with Kilo's edit tools,
 not files changed by shell commands. `kilo_dev_loop: false` turns it off.
 
-The helpers cannot use the edit tools, and commits, pushes, deletes, installs and `sbatch` are denied
-to them. Those are command patterns, not a sandbox: a test they run can still write files.
+`planner` and `reviewer` cannot use the edit tools, and commits, pushes, deletes, installs and `sbatch`
+are denied to all helpers. Those are command patterns, not a sandbox: a test they run can still write
+files.
 
-The idea and parts of the wording come from [ECC](https://github.com/affaan-m/ECC) (MIT), rewritten
+### Specialists
+
+Helpers for a piece of work that needs one, launched by the main agent or by you (*"have the r-expert
+check this script"*). Each is told to write, fix or check:
+
+| Agent | For |
+|---|---|
+| `python-expert` | scanpy/AnnData, pandas, pysam, command-line tools, plots, notebooks |
+| `r-expert` | Seurat/Signac, DESeq2/edgeR, GenomicRanges, tidyverse, ggplot2, R Markdown |
+| `shell-expert` | bash, SLURM scripts and job arrays, awk/sed |
+| `snakemake-expert` | rules, checkpoints, config, per-rule envs, SLURM profiles |
+| `performance-expert` | slow or memory-hungry code, measured before and after |
+| `cleanup-expert` | refactoring and dead code, with results pinned by a test |
+| `memory-keeper` | finds old decisions, files what a session taught, tidies duplicates |
+
+They share the model with your chat, so they add no model knowledge. What they bring is a checklist of what
+goes wrong in that language and a fresh context; each launch costs a new read of the code.
+`memory-keeper` may edit only `memory-bank/` and cannot delete memories.
+
+### When an agent loops
+
+Two causes were found in Kilo 7.8.40 with Ollama:
+
+1. **The model could not see its own reasoning.** Kilo sent the earlier thinking back in a field Ollama
+   does not read, so each step showed the model that it had read a file but not why. `"interleaved":
+   {"field": "reasoning"}` on the model in `kilo.jsonc` fixes that; the installer adds it. Chats fill up
+   somewhat faster, because the thinking now stays in them.
+2. **Kilo's own loop check misses it.** It compares calls within one answer, and these models make one
+   call per answer.
+
+The progress-check plugin covers the second. It does not try to list which commands are a loop and which are
+normal; no such list is ever complete. It counts, and lets the agent judge with the facts in front of it.
+
+**Every 100 tool calls** (`kilo_progress_every`) the agent gets a `[progress-check]` message with your request
+and what was measured since the last one: files changed, commits, plan steps ticked, calls that brought
+nothing new, failures that came back. It answers four questions (what is finished, is it closer to the
+request, am I repeating myself, what is next) in a few lines under `## Progress` in the plan file, and goes on.
+If it answers and stops, it is asked once to go on. You see all of this in the chat, also on the phone.
+
+**Earlier**, when it is going nowhere:
+
+| Measured | Check at | Turn stopped at |
+|---|---|---|
+| quick calls that brought nothing new (same call and result, lines already read, an edit undone) | 15, 30, 45 | 60 |
+| changes followed by the same failure as before | 4, 8, 12 | 16 |
+
+From the second early check in a row it is told to get a new plan from `planner`, or to ask you. A stopped
+chat says so, and for main chats your phone gets a message: say what to do differently.
+
+**Waiting is not looping.** A call that takes 20 seconds or more, a wakeup the agent scheduled for itself, or a
+changed file starts the count at zero, whatever the command is. So an agent can follow a job for days.
+Nothing is ever refused.
+
+The design follows [Magentic-One](https://github.com/microsoft/autogen), which asks "is it done, are we in a
+loop, are we making progress?" and re-plans after repeated stalls, and the periodic loop check in
+[Gemini CLI](https://github.com/google-gemini/gemini-cli). The facts are counted by the plugin because agents
+that only judge themselves tend to report progress that is not there
+([Park and Choi, 2026](https://arxiv.org/abs/2607.25152), a preliminary draft). `kilo_progress_check: false` turns it off.
+
+The idea and parts of the wording of the dev loop come from [ECC](https://github.com/affaan-m/ECC) (MIT), rewritten
 for Kilo, local models and pipelines; see `KILO/THIRD_PARTY_NOTICES.md`.
 
 ### Skills
@@ -823,6 +1040,8 @@ for Kilo, local models and pipelines; see `KILO/THIRD_PARTY_NOTICES.md`.
 | `snakemake-pipelines` | follow the click CLI + Snakemake layout; Snakemake 7 vs 8; pipeline hand-offs |
 | `test-pipeline` | verify in tiers: static checks, lint and dry run, tiny data, then `sbatch` |
 | `debug-pipeline` | find the right log, reproduce inside the rule's env, match symptom to fix |
+| `literature-search` | search PubMed, screen, summarize and check citations, with a repeatable search log |
+| `gget` | look up a few genes or sequences: Ensembl IDs, sequences, small BLAST, enrichment |
 | `slurm-jobs` | send long or heavy work to `sbatch` instead of the interactive session |
 | `house-style` | write code and READMEs the way your existing projects do |
 | `jakes-voice` | draft, rewrite or audit prose in your voice: AI-tell count, claim ladder, house style |
@@ -958,8 +1177,8 @@ check unchanged code instead of the agent's.
   sbatch -p gpu2v100 ~/Agentic-ARC/SCRIPTS/eval_job.sbatch --repo /work/$USER/my-project \
       --label qwen4-256k --model ollama/qwen4-256k
   ```
-  `--model` sets Kilo's main model only. Point `small_model` in `kilo.jsonc` at the same
-  variant for the run, so title and summary calls don't load a second model.
+  That model is used for Kilo's side calls (titles, summaries) too. Without `--model` the job uses what
+  the start script picks for the node, always with one slot, and records its name in the results.
 
 NIH-RePORTER-Retriever is the first project with a set: planning a feature, adding a setting, a
 planted bug, tests, a README section, a diagram and a review. See its `eval/README.md`. Planning
@@ -1041,10 +1260,12 @@ Back to Ollama at any time: `inference_backend: ollama`. `--stop` stops whicheve
 | Kilo: `ECONNREFUSED` | Base URL uses `localhost` | Use `http://127.0.0.1:11434/v1` |
 | `Playwright browser automation could not connect (MCP error -32000)` | Node too old, or Chromium can't run on the node | Turn off Browser Automation in Web Tools; check `node --version` |
 | `npx -y ...` prints npx's help text | System Node v10 — its `npx` predates `-y` | Activate the conda env with Node 18+ (setup step 2) |
+| `kilo remote stops at once` | Login expired, api.kilo.ai not reachable, or the chat database in use by Kilo on another node | The start script prints Kilo's own message and what to do; the full text is in `~/.agentic-arc/logs/kilo-remote-<node>.log` |
 | `kilo remote` running, nothing in the phone app | It exposes the machine, not a session | In the app, start a new session and pick your machine |
 | Phone session can't see your files | It's a Cloud Agent | Start the session on your machine instead |
 | Phone can't pick a folder | Outside `kilo_remote_dir` | Widen `kilo_remote_dir`, then `--stop` and restart |
 | Autostart did nothing | Desktop ignores `~/.config/autostart`, or conda not found | Read `~/.agentic-arc/logs/`; set `conda_base` |
+| Chats sit at "Considering" for minutes or hours, no error | Kilo's 5-minute limit for the first word, or chats and helpers on different models reloading each other | Start Kilo with `start_ai_session.sh`, which fixes both. To see it: `grep -rh "Request timed out" ~/.local/share/kilo/log/ \| tail` |
 | Model loads but is very slow | Part of it on the CPU, the prompt re-read every turn, or models swapping | `SCRIPTS/model_check.py <variant>` on the node, with no session working: it shows placement on each card, tokens/s, and whether the prompt is re-read every turn. |
 | Session dies after ~2 hours | Idle-GPU policy | Expected. See above. |
 | `nvidia-smi` finds nothing | Non-GPU partition | Relaunch on a `gpu*` partition |
@@ -1053,6 +1274,10 @@ Back to Ollama at any time: `inference_backend: ollama`. `--stop` stops whicheve
 | `sbatch: error: The number of tasks is left blank` | Arc requires `--ntasks` and counts cores with it | Ask for cores with `-N 1 -n <cores>`, not `--cpus-per-task` alone |
 | `Agentic-ARC not found` from a batch job | sbatch runs a copy of the script, so it can't see where the repo is | Submit with the full path to the script, or `AGENTIC_ARC_DIR=/path/to/Agentic-ARC sbatch ...` |
 | Agent indexing hangs | Pointed at large data files | Exclude data directories from indexing |
+| An agent repeats itself and no `[progress-check]` comes | Plugin not installed, or Kilo not restarted since | `start_ai_session.sh --status`; re-run `install_kilo_kit.sh`, restart kilo remote. `grep interleaved ~/.config/kilo/kilo.jsonc` should list your models |
+| A chat stopped with `[progress-check]` | Three early checks changed nothing | Tell it what to do differently; the count starts at zero |
+| No phone messages | Not set up, or the topic differs from the one in the app | `notify.sh --test`; `notify.sh --setup` makes a new topic |
+| Queued work does not start | No server, no `kilo` command, under 90 minutes left, or the GPUs are busy | `~/.agentic-arc/logs/watch-<job>.log` |
 | No `[dev-loop]` message or memory briefing in a new session | Plugin not installed, turned off, or Kilo not restarted since | `start_ai_session.sh --status` shows the `dev loop` line; re-run `install_kilo_kit.sh`, then restart kilo remote |
 | The reviewer asks for approval on the phone | It ran a command your project's permissions don't allow | Approve it, or add the command to `.kilo/kilo.jsonc` |
 | A model is missing from Kilo's picker | Not in `kilo.jsonc` (a normal install leaves models alone), or no Ollama variant yet | `install_kilo_kit.sh --models`; check `ollama list` for the variant; restart kilo remote, new session |
@@ -1080,6 +1305,9 @@ squeue -u $USER                             # your jobs
 squeue -h -j $SLURM_JOB_ID -o %L            # walltime remaining
 sinfo -p gpu2v100 -o "%n %t %G"             # what's free on a partition
 sacctmgr show assoc user=$USER format=partition,account   # partitions you can use
+sbatch SCRIPTS/gpu_node.sbatch              # wait for a node; everything starts by itself
+SCRIPTS/queue_work.sh list                  # work waiting for a node
+SCRIPTS/save_state.sh <project>             # record a project's state now
 screen -r ollama                            # attach to the server log (Ctrl-A D to leave)
 screen -r kilo                              # attach to kilo remote
 ollama ps                                   # what's loaded, and until when
@@ -1125,6 +1353,11 @@ Agentic-ARC/
 │   ├── third_party.sh               # list / fetch / bump the pinned third-party sources
 │   ├── install_colibri.sh           # optional: build colibri for this GPU type + get a model
 │   ├── start_ai_session.sh          # per-session: Ollama or colibri + kilo remote + VS Code
+│   ├── gpu_node.sbatch              # batch job: wait for a GPU node, start all, message the phone
+│   ├── node_watch.sh                # per node: one-hour save, idle warning, queued work
+│   ├── queue_work.sh                # line up tasks for the next free node
+│   ├── save_state.sh                # record a project's state without a model
+│   ├── notify.sh                    # messages to your phone
 │   ├── eval_agents.sh               # run a project's eval tasks, record results
 │   ├── eval_job.sbatch              # the same inside a batch job (server included)
 │   ├── eval_parse.py                # metrics from kilo's JSON logs; result summaries
@@ -1137,8 +1370,10 @@ Agentic-ARC/
     ├── third_party.lock             # every third-party source, pinned to a full commit SHA
     ├── patches/<name>/*.patch       # our changes to third-party sources, applied at install
     ├── eval-template/               # what eval_agents.sh --init copies into a project
-    ├── agents/                      # planner and reviewer, the read-only helpers of dev-loop
+    ├── agents/                      # planner, reviewer, language specialists, memory-keeper
     ├── plugin/dev-loop.ts           # memory briefing at start, reminder to review
+    ├── plugin/progress-check.ts     # every 100 calls: still getting closer to the request?
+    ├── plugin/walltime.ts           # one hour before the end: record projects, tell the chats
     ├── THIRD_PARTY_NOTICES.md       # licence of the ECC text adapted for the dev loop
     ├── mcp/brain/brain_server.py    # long-term memory MCP server (stdlib Python 3.6+)
     └── skills/<name>/SKILL.md       # our skills (some with scripts/)
