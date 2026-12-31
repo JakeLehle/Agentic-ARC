@@ -10,7 +10,7 @@ under setup step 6 and [Skills and long-term memory](../README.md#skills-and-lon
 | `mcp/brain/brain_server.py` | `~/.kilo/mcp/brain/brain_server.py`, registered as `mcp.brain` in `kilo.jsonc` | `install_kilo_kit.sh` |
 | `AGENTS.global.md` | a marked block in `~/.config/kilo/AGENTS.md` | `install_kilo_kit.sh` |
 | `agents/*.md` | `~/.config/kilo/agents/` | `install_kilo_kit.sh`; agents it installed before (phone-plan, plan) are removed |
-| `plugin/*.ts` | `~/.config/kilo/plugin/` | `install_kilo_kit.sh`, unless `kilo_dev_loop: false` in config.yaml |
+| `plugin/*.ts` | `~/.config/kilo/plugin/` | `install_kilo_kit.sh`, each unless its switch is `false` in config.yaml (`kilo_dev_loop`, `kilo_progress_check`, `kilo_walltime`) |
 | `third_party.lock` + `patches/` | selected sources' skills into `~/.kilo/skills/` | `install_kilo_kit.sh` (`kilo_third_party:` in config.yaml) |
 | `eval-template/` | a project's `eval/` | `SCRIPTS/eval_agents.sh --init <project>` |
 

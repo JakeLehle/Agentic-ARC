@@ -26,6 +26,8 @@ const MIN_LINES = 20 // ... above this many changed lines (the skill's "small" l
 const MAX_REMINDERS = 2
 const BRIEFING_CHARS = 12000 // about 3,000 tokens
 const TAG = "[dev-loop]"
+// Messages from our plugins, or that the agent scheduled for itself; not from you.
+const AUTOMATIC = /^\[(dev-loop|walltime|progress-check|scheduled wakeup|scheduled cron task)\]/
 const KIT_MARK = "kilo-agent-kit:begin" // from AGENTS.global.md; absent in title/summary calls
 const NOT_CODE = new Set([".md", ".txt", ".rst", ".log", ".csv", ".tsv"])
 
@@ -141,7 +143,7 @@ export const DevLoop = async ({ client, directory, worktree }: any) => {
       const s = state(input.sessionID)
       s.agent = input.agent ?? output?.message?.agent ?? s.agent
       s.model = input.model ?? output?.message?.model ?? s.model
-      if (output?.parts?.some((p: any) => p.type === "text" && p.text?.startsWith(TAG))) return
+      if (output?.parts?.some((p: any) => p.type === "text" && AUTOMATIC.test(p.text ?? ""))) return
       s.reminders = 0
       s.stopped = false
     },
@@ -186,7 +188,26 @@ export const DevLoop = async ({ client, directory, worktree }: any) => {
       if (s.files.size < MIN_FILES && s.lines <= MIN_LINES) return
       if (await parentOf(id)) return
       s.reminders++
-      await client.session.promptAsync({
+      void remind(id, s)
+    },
+  }
+
+  async function remind(id: string, s: State) {
+    // "idle" can arrive before the news that you pressed stop: look at how the answer ended.
+    await new Promise((r) => setTimeout(r, 1000))
+    const all = (await client.session.messages({ path: { id } }).catch(() => undefined))?.data ?? []
+    const last = all[all.length - 1]?.info
+    // A chat that waits for its own next job check is not finished: ask after the last one.
+    // The same for one that stopped at a progress check: that plugin first asks it to go on.
+    const asked = all.filter((m: any) => m.info.role === "user").pop()
+    const atCheck = asked?.parts?.some((p: any) => p.type === "text" && p.text?.startsWith("[progress-check] Automatic"))
+    const status = (await client.session.status().catch(() => undefined))?.data?.[id]?.type
+    if (s.stopped || status === "scheduled" || atCheck || last?.role !== "assistant" || last.error) {
+      s.reminders--
+      return
+    }
+    await client.session
+      .promptAsync({
         path: { id },
         body: {
           agent: s.agent,
@@ -203,6 +224,6 @@ export const DevLoop = async ({ client, directory, worktree }: any) => {
           ],
         },
       })
-    },
+      .catch(() => {})
   }
 }

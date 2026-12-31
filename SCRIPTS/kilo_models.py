@@ -2,17 +2,24 @@
 """kilo_models.py - add the model entries from KILO/kilo.example.jsonc that are
 missing from Kilo's global config (~/.config/kilo/kilo.jsonc).
 
-Only adds. A model already in your config is left exactly as it is (a different
-limit.context is reported, not changed), and so are "model", "small_model",
-comments and everything else. Providers you have not set up (e.g. colibri) are
+Only adds. A model already in your config is left as it is (a different limit.context
+is reported, not changed), and so are "model", "small_model", comments and everything
+else. The one exception is "interleaved": it is added where the example has it and your
+entry does not, because without it Kilo returns the model's earlier thinking under a name
+Ollama ignores, and the model forgets at every step why it did the last one. Providers you have not set up (e.g. colibri) are
 reported, not added. Every edit is re-parsed and checked before the file is
 written, and the original is backed up next to it.
 
     kilo_models.py --example KILO/kilo.example.jsonc --config-dir ~/.config/kilo [--check]
+    kilo_models.py ... --fixes                 only the "interleaved" part, no new models
     kilo_models.py ... --drop ollama/NAME      remove that one entry instead of adding
+    kilo_models.py --config-dir DIR --node NAME [--keep NAME]...
+        [--like NAME --context TOKENS]     (for a size of --like that is not in the config)
+        change nothing; print the settings for a node that runs Ollama model NAME: it is the
+        default, and every other Ollama model in the config runs on it (see lib_slots.sh)
 
 Run through install_kilo_kit.sh --models. Python 3.6+, stdlib only.
-Output lines start with OK, ADD, DROP, NOTE or MANUAL (the installer colours them).
+Output lines start with OK, ADD, SET, DROP, NOTE or MANUAL (the installer colours them).
 """
 import argparse
 import json
@@ -164,13 +171,58 @@ def drop(target, raw, data, spec, check_only):
     print("OK removed %s from %s (backup: %s)" % (spec, target, save(target, new)))
 
 
+def node_config(config_dir, name, keep, timeout, like=None, context=None):
+    """Settings that go over kilo.jsonc on one node, as JSON on one line."""
+    models = {}
+    for f in CONFIG_NAMES:
+        path = os.path.join(config_dir, f)
+        if os.path.exists(path):
+            with open(path) as h:
+                data = json.loads(strip_jsonc(h.read()) or "{}")
+            models = ((data.get("provider") or {}).get("ollama") or {}).get("models") or {}
+            break
+    # The others get the loaded model's settings too (context size, how thinking is sent).
+    mine = {k: v for k, v in (models.get(name) or {}).items() if k not in ("id", "name")}
+    others = {}
+    if name not in models and like in models and context:      # another size of a listed model
+        mine = {k: v for k, v in models[like].items() if k not in ("id", "name")}
+        mine["limit"] = dict(mine.get("limit") or {}, context=context)
+        others[name] = dict(mine, name=name)
+    # Chats remember the size they were started on, listed or not: every node knows them all.
+    family = re.match(r"^(.+)-[1-9][0-9]*[km]$", like or "")
+    sizes = ["%s-%s" % (family.group(1), s) for s in ("128k", "256k", "512k", "1m")] if family else []
+    for m in list(models) + [s for s in sizes if s not in models]:
+        if m == name or m in keep or not re.match(r"^[A-Za-z0-9._:/-]+$", m):
+            continue
+        others[m] = dict([("id", name), ("name", "%s (this node runs %s)" % (m, name))], **mine)
+    out = {"model": "ollama/" + name, "small_model": "ollama/" + name,
+           "provider": {"ollama": {"options": {"timeout": timeout}}}}
+    if others:
+        out["provider"]["ollama"]["models"] = others
+    text = json.dumps(out, separators=(",", ":"))
+    if "'" in text:                      # it is passed on inside single quotes
+        raise ValueError("a quote in the model settings")
+    print(text)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--example", required=True)
+    ap.add_argument("--example")
     ap.add_argument("--config-dir", required=True)
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--fixes", action="store_true")
     ap.add_argument("--drop", metavar="PROVIDER/NAME")
+    ap.add_argument("--node", metavar="NAME")
+    ap.add_argument("--keep", metavar="NAME", action="append", default=[])
+    ap.add_argument("--like")
+    ap.add_argument("--context", type=lambda s: int(s or 0))
+    ap.add_argument("--timeout", type=int, default=3600000)
     a = ap.parse_args()
+    if a.node:
+        return node_config(a.config_dir, a.node, a.keep, a.timeout, a.like, a.context)
+    if not a.example:
+        ap.error("--example is required")
 
     try:
         example = json.loads(strip_jsonc(open(a.example).read()))
@@ -195,29 +247,37 @@ def main():
 
     # What is missing, per provider the user already has.
     plan = []                                    # (provider, [(name, entry), ...])
+    fixes = []                                   # (provider, name, value of "interleaved")
     for prov, pdef in ex_providers.items():
         ex_models = (pdef or {}).get("models") or {}
         if prov not in mine:
+            if a.fixes: continue
             print("NOTE provider %r is not in your config (%d models in the example); copy its block "
                   "from %s when you use it" % (prov, len(ex_models), os.path.basename(a.example)))
             continue
         have = mine[prov].get("models") if isinstance(mine[prov], dict) else None
         if not isinstance(have, dict):
+            if a.fixes: continue
             print("MANUAL provider %r has no \"models\" object; add the models from the example by hand" % prov)
             continue
-        missing = [(m, e) for m, e in ex_models.items() if m not in have]
+        missing = [(m, e) for m, e in ex_models.items() if m not in have and not a.fixes]
         for m, e in ex_models.items():
             if m in have and isinstance(have[m], dict):
+                if "interleaved" in e and "interleaved" not in have[m]:
+                    fixes.append((prov, m, e["interleaved"]))
                 want = (e.get("limit") or {}).get("context")
                 got = (have[m].get("limit") or {}).get("context")
-                if want is not None and got != want:
+                if want is not None and got != want and not a.fixes:
                     print("NOTE %s/%s: your limit.context is %s, the example's %s (left as yours)"
                           % (prov, m, "not set" if got is None else got, want))
         if missing:
             plan.append((prov, missing))
 
-    if not plan:
-        print("OK every example model is already in %s" % target); return 0
+    if not plan and not fixes:
+        print("OK %s" % ("model settings are up to date" if a.fixes else "every example model is already in %s" % target))
+        return 0
+    for prov, m, _ in fixes:
+        print("SET %s/%s \"interleaved\" (the model gets its own earlier thinking back)" % (prov, m))
     for prov, missing in plan:
         for m, _ in missing:
             print("ADD %s/%s" % (prov, m))
@@ -234,12 +294,23 @@ def main():
                 return 0
             pad = line_indent(new, at) + "  "
             new = new[:at + 1] + block(missing, pad) + new[at + 1:]
+        for prov, m, value in fixes:
+            at = find_object(new, ["provider", prov, "models", m])
+            if at is None:
+                print("MANUAL could not locate %s/%s in %s; nothing changed" % (prov, m, target)); return 0
+            comma = "" if strip_jsonc(new[at + 1:]).lstrip()[:1] == "}" else ","
+            new = "%s\n%s\"interleaved\": %s%s%s" % (
+                new[:at + 1], line_indent(new, at) + "  ", json.dumps(value), comma, new[at + 1:])
     else:
         for prov, missing in plan:
             data["provider"][prov]["models"].update(missing)
+        for prov, m, value in fixes:
+            data["provider"][prov]["models"][m]["interleaved"] = value
         new = json.dumps(data, indent=2) + "\n"
 
     # Check: the added models are as in the example, and nothing else changed.
+    for prov, m, value in fixes:                 # what the changed entries should be
+        mine[prov]["models"][m]["interleaved"] = value
     try:
         check = json.loads(strip_jsonc(new))
         for prov, missing in plan:
@@ -266,8 +337,10 @@ def main():
 
     backup = save(target, new)
     n = sum(len(ms) for _, ms in plan)
-    print("OK added %d model%s to %s%s (backup: %s)"
-          % (n, "" if n == 1 else "s", target, ", comments preserved" if has_comments else "",
+    done = ["added %d model%s" % (n, "" if n == 1 else "s")] if n else []
+    done += ["updated %d model%s" % (len(fixes), "" if len(fixes) == 1 else "s")] if fixes else []
+    print("OK %s in %s%s (backup: %s)"
+          % (" and ".join(done), target, ", comments preserved" if has_comments else "",
              backup))
     return 0
 

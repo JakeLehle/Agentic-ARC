@@ -232,3 +232,47 @@ aa__report_ignored() {
 }
 
 
+
+# The Kilo plugins of the kit that are switched on in config.yaml, one file name per line.
+aa_kit_plugins() {
+    aa_is_true "$(aa_cfg kilo_dev_loop true)"   && echo dev-loop.ts
+    aa_is_true "$(aa_cfg kilo_progress_check true)" && echo progress-check.ts
+    aa_is_true "$(aa_cfg kilo_walltime true)"   && echo walltime.ts
+    return 0
+}
+
+# Activate the conda env $1, wherever conda is installed: conda_base: in config.yaml,
+# PATH, then the usual places. Nothing to do when it is active already.
+aa_activate_conda() {
+    local env="$1"
+    [[ -z "${env}" ]] && return 0
+    [[ "${CONDA_DEFAULT_ENV:-}" == "${env}" ]] && return 0
+
+    local base candidate; base="$(aa_cfg conda_base '')"
+    if [[ -z "${base}" ]] && command -v conda &>/dev/null; then
+        base="$(conda info --base 2>/dev/null)"
+    fi
+    if [[ -z "${base}" && -n "${CONDA_EXE:-}" ]]; then
+        base="$(dirname "$(dirname "${CONDA_EXE}")")"
+    fi
+    if [[ -z "${base}" ]]; then
+        for candidate in "${AA_HOME}/miniconda3" "${AA_HOME}/miniforge3" \
+                         "${AA_HOME}/anaconda3" "/work/${AA_USER}/miniconda3" \
+                         "/work/${AA_USER}/miniforge3" "/work/${AA_USER}/anaconda3"; do
+            [[ -r "${candidate}/etc/profile.d/conda.sh" ]] && { base="${candidate}"; break; }
+        done
+    fi
+    if [[ -z "${base}" || ! -r "${base}/etc/profile.d/conda.sh" ]]; then
+        warn "cannot find conda — set conda_base in ${AA_CONFIG_FILE}"
+        return 1
+    fi
+
+    # conda's activation scripts reference unset variables; relax -u around them
+    set +u
+    # shellcheck disable=SC1091
+    source "${base}/etc/profile.d/conda.sh"
+    conda activate "${env}"
+    local rc=$?
+    set -u
+    return "${rc}"
+}

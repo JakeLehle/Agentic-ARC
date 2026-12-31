@@ -150,15 +150,16 @@ fi
 # --------------------------------------------------------------------------- models
 # Model entries in KILO/kilo.example.jsonc that kilo.jsonc lacks. Only adds; your
 # existing entries, model/small_model and comments are left alone (kilo_models.py).
-models_sync() {   # models_sync <python> [--check]
+models_sync() {   # models_sync <python> [--check] [--fixes]
   local line out
   out="$("$1" "${SCRIPT_DIR}/kilo_models.py" --example "${KIT_DIR}/kilo.example.jsonc" \
-         --config-dir "$CFG_DIR" ${DROP:+--drop "$DROP"} ${2:+"$2"})"
+         --config-dir "$CFG_DIR" ${DROP:+--drop "$DROP"} "${@:2}")"
   while IFS= read -r line; do
     case "$line" in
       OK\ *)     ok "${line#OK }" ;;
       DROP\ *)   printf '  removing: %s\n' "${line#DROP }" ;;
-      ADD\ *)    printf '  %s %s\n' "$([[ -n "${2:-}" ]] && echo 'missing:' || echo 'adding: ')" "${line#ADD }" ;;
+      ADD\ *)    printf '  %s %s\n' "$([[ "$*" == *--check* ]] && echo 'missing:' || echo 'adding: ')" "${line#ADD }" ;;
+      SET\ *)    printf '  setting:  %s\n' "${line#SET }" ;;
       NOTE\ *)   warn "${line#NOTE }" ;;
       MANUAL\ *) warn "${line#MANUAL }" ;;
       *)         [[ -n "$line" ]] && printf '      %s\n' "$line" ;;
@@ -310,17 +311,18 @@ if [[ "$DRY" == 1 ]]; then rm -f "$TP_NEW"
 else mkdir -p "$TP_CACHE" && sort -u "$TP_NEW" > "$TP_MANIFEST" && rm -f "$TP_NEW"; fi
 
 # --------------------------------------------------------------------------- agents, plugins
-# KILO/agents/*.md -> ~/.config/kilo/agents/: planner and reviewer, the read-only
-# helpers of the dev-loop skill. KILO/plugin/*.ts -> ~/.config/kilo/plugin/: loads the
-# memory briefing and reminds about reviews (kilo_dev_loop: false leaves it out).
+# KILO/agents/*.md -> ~/.config/kilo/agents/: the helpers the main agent can launch.
+# KILO/plugin/*.ts -> ~/.config/kilo/plugin/: dev-loop (briefing, review reminder),
+# progress-check and walltime; each has a switch in config.yaml (aa_kit_plugins).
 shopt -s nullglob
 say "Agents -> $AGENTS_DIR"
 files_install agent "$AGENTS_DIR" "$AGENTS_MANIFEST" "$KIT_DIR"/agents/*.md
 say "Plugins -> $PLUGIN_DIR"
-PLUGINS=("$KIT_DIR"/plugin/*.ts)
-if ! aa_is_true "$(aa_cfg kilo_dev_loop true)"; then
-  PLUGINS=(); printf '  none (kilo_dev_loop is off in config.yaml)\n'
-fi
+PLUGINS=()
+for f in $(aa_kit_plugins); do PLUGINS+=("$KIT_DIR/plugin/$f"); done
+[[ ${#PLUGINS[@]} -eq 0 ]] && printf '  none (all switched off in config.yaml)\n'
+# The plugins call scripts of this repo; this tells them where it is.
+[[ "$DRY" == 1 ]] || { mkdir -p "${AA_HOME}/.agentic-arc" && printf '%s\n' "$REPO_DIR" > "${AA_HOME}/.agentic-arc/dir"; }
 files_install plugin "$PLUGIN_DIR" "$PLUGIN_MANIFEST" "${PLUGINS[@]}"
 shopt -u nullglob
 
@@ -564,6 +566,9 @@ while IFS= read -r line; do
   esac
 done <<< "$CFG_OUT"
 
+say "Model settings"
+models_sync "$PY" --fixes $([[ "$DRY" == 1 ]] && echo --check)
+
 if [[ "$DRY" == 0 ]]; then
   MISSING="$("$PY" "${SCRIPT_DIR}/kilo_models.py" --example "${KIT_DIR}/kilo.example.jsonc" \
              --config-dir "$CFG_DIR" --check | grep -c '^ADD ' || true)"
@@ -608,7 +613,7 @@ say "Done"
 cat <<EOF
   Skills:      ${SKILLS_DIR}/  ($(echo $SKILLS | wc -w) skills)
   MCP server:  ${SERVER}  (Kilo name "brain", run by ${PY})
-  Dev loop:    $(ls "$AGENTS_DIR" 2>/dev/null | grep -cE '^(planner|reviewer)\.md$') of 2 helper agents, plugin $([[ -f "$PLUGIN_DIR/dev-loop.ts" ]] && echo on || echo off)
+  Helpers:     $(wc -l < "$AGENTS_MANIFEST" 2>/dev/null || echo 0) agents; plugins: $(sed 's/\.ts$//' "$PLUGIN_MANIFEST" 2>/dev/null | paste -sd, | sed 's/,/, /g')
   Memory DB:   ${BRAIN_DB:-${AA_HOME}/.local/share/kilo-brain/brain.db}
 
 Next (README, setup step 7):

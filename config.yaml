@@ -68,9 +68,8 @@ autostart_vscode: true
 # -----------------------------------------------------------------------------
 # Models
 # -----------------------------------------------------------------------------
-# Two tiers, sized for gpu2v100 (2 x 32 GB): a strong workhorse on one card and
-# a fast helper on the other, both resident so Kilo never waits for a swap.
-# Kilo decides which model does what — see examples/kilo.jsonc.
+# Qwen4 does every job. Set how many projects you work on at once (slots) and
+# the start script picks its context length for the node.
 
 # Context-length variants, one per line: <variant> <base model> <context>.
 # The script creates any that are missing (sharing the base model's weights),
@@ -100,17 +99,34 @@ model_variants:
   # sessions, not for coding. Pull first: ollama pull gemma4:31b
   - gemma4-128k gemma4:31b 131072
 
+# SLOTS — how many projects you want to work on at once on one node. Each slot
+# is a separate context window, so one chat never uses up another's. A chat
+# beyond the last slot waits its turn. Slots share the cards' speed.
+#   1   gpu4v100: qwen4-1m     gpu2v100: qwen4-256k
+#   2+  qwen4-256k for every chat, on either
+# Memory: about 28 GiB for the model, plus 5.6 GiB per 256K slot or 22 GiB per
+# 1M slot. Desktop autostart uses this value. For one session only:
+#   start_ai_session.sh --slots 2             nothing running yet
+#   start_ai_session.sh --restart --slots 2   already running (stops its chats)
+slots: 1
+
+# What "auto" below stands for. The long one is used with one slot on a node
+# with at least this much GPU memory in total (gpu4v100 has 128, gpu2v100 64).
+auto_model: qwen4-256k
+auto_model_long: qwen4-1m
+auto_model_long_min_gib: 100
+
 # Loaded at session start, so the first request doesn't pay a cold start.
-# Use ONE model here and for both "model" and "small_model" in kilo.jsonc.
-# qwen4-256k takes 33.5 of 64 GiB on gpu2v100, so a call to a second large
-# model evicts it, and it takes about a minute to load again.
-# On gpu1v100 it does not fit one card: use qwen3.8-128k there.
+# auto: chosen from the slots and the node, and made Kilo's default model for
+# that node. A model name here is loaded on every node instead, and then "model"
+# and "small_model" in kilo.jsonc must name it too: a second large model would
+# compete for the GPU memory. Qwen4 does not fit gpu1v100: name qwen3.8-128k there.
 # Override on the command line: start_ai_session.sh qwen3-coder-next-256k
 preload_models:
-  - qwen4-256k
+  - auto
 
 # Fallback when preload_models is empty.
-default_model: qwen3-coder:latest
+default_model: auto
 
 # Set false to skip preloading entirely.
 preload_model: true
@@ -208,10 +224,7 @@ ollama_env_context_length: 65536
 # utilization, and a resident idle model produces none.
 ollama_env_keep_alive: -1
 
-# PARALLEL REQUESTS — 1 is right for a single interactive agent. Raise it only
-# for genuinely concurrent workloads, and check VRAM headroom first: each slot
-# gets its own KV cache.
-ollama_env_num_parallel: 1
+# PARALLEL REQUESTS — set by slots: above (OLLAMA_NUM_PARALLEL).
 
 # FLASH ATTENTION — reduces KV cache memory. Check the server log
 # (screen -r ollama) that it is actually enabled on the V100s.
@@ -228,6 +241,12 @@ ollama_env_flash_attention: 1
 # under "settings" what the running server really got.
 llama_arg_lazy_mode: off
 llama_arg_load_mode: none
+
+# PROMPT CACHE IN RAM (MiB) — keeps the prompt of a chat that is not in a slot,
+# e.g. while its reviewer runs, so it is not read again. A prompt larger than
+# this is dropped, and a full 1M chat is about 22 GiB. Unset: 32 GiB, but at most
+# a quarter of the job's RAM. It is filled only as needed.
+# llama_arg_cache_ram: 32768
 
 # KV CACHE PRECISION — q8_0 halves KV cache memory with little quality loss,
 # which is what lets qwen3.8 reach its full 256K on a single 32 GB card.
@@ -271,6 +290,25 @@ llama_arg_load_mode: none
 # changes no reviewer has seen. false: re-run install_kilo_kit.sh and restart
 # Kilo; the dev-loop skill and its two helper agents stay available.
 kilo_dev_loop: true
+
+# The progress check (KILO/plugin/progress-check.ts): every so many tool calls the agent
+# gets your request and what was measured since the last check, answers whether it is still
+# getting closer, and updates its plan. Earlier when nothing new comes; after three such
+# checks without effect the turn is stopped. Waiting for a job never counts.
+# false: as above, re-run the installer and restart Kilo.
+kilo_progress_check: true
+
+# Tool calls between two routine checks; 0 = only the early ones. Restart Kilo after a change.
+kilo_progress_every: 100
+
+# The walltime plugin (KILO/plugin/walltime.ts): tells each chat when the node's time is
+# up, and one hour before records every project's state and asks the chats to save.
+kilo_walltime: true
+
+# The node watcher (SCRIPTS/node_watch.sh, screen session "arcwatch"): the same save if
+# Kilo hangs, phone messages (SCRIPTS/notify.sh --setup), a warning when the GPUs sit
+# idle, and the tasks queued with SCRIPTS/queue_work.sh.
+node_watch: true
 
 # Third-party skills to install, by name from KILO/third_party.lock, where each
 # is pinned to one exact commit. The installer fetches that commit once into

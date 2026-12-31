@@ -12,6 +12,10 @@
 //   - limit.context must equal the variant's context in config.yaml, so Kilo
 //     compacts before the server starts truncating.
 //   - limit.output is carved OUT of the context, not added to it.
+//   - interleaved: every model that thinks needs it. Kilo sends the model's earlier
+//     thinking back with each step, by default as "reasoning_content". Ollama reads only
+//     "reasoning" and drops the rest, so the model sees that it read a file but not why,
+//     and reads it again. This names the field Ollama reads.
 //   - small_model is set explicitly: unset, it can fall back to Kilo's hosted
 //     kilo-auto/small and quietly send chores off the node.
 //   - 127.0.0.1, not localhost: Node resolves localhost to ::1 first while
@@ -22,7 +26,9 @@
 {
   "$schema": "https://app.kilo.ai/config.json",
 
-  // Every agent, and compaction.
+  // Every agent, and compaction. start_ai_session.sh overrides this and small_model
+  // for the node it runs on (qwen4-1m on four cards with one slot); these two lines
+  // count when kilo runs without it.
   "model": "ollama/qwen4-256k",
 
   // Titles, commit messages, small side tasks. Keep it the SAME as "model":
@@ -37,11 +43,15 @@
     "ollama": {
       "options": {
         "baseURL": "http://127.0.0.1:11434/v1",
+        // Wait up to an hour for the first word (Kilo's default is 5 minutes). A long
+        // chat that has to be read again can take longer than that.
+        "timeout": 3600000,
       },
       "models": {
         // Only for gpu1v100 (one card). Retired as a default in December 2026.
         // "qwen3.8-128k": {
         //   "name": "Qwen3.8 27B (128K, one card)",
+        //   "interleaved": { "field": "reasoning" },
         //   "tool_call": true,
         //   "limit": { "context": 131072, "output": 32768 },
         // },
@@ -57,17 +67,20 @@
         },
         "qwen4-256k": {
           "name": "Qwen4 35B-A3B (256K)",
+          "interleaved": { "field": "reasoning" },
           "tool_call": true,
           "limit": { "context": 262144, "output": 32768 },
         },
         "qwen4-1m": {
           "name": "Qwen4 35B-A3B (1M, whole node)",
+          "interleaved": { "field": "reasoning" },
           "tool_call": true,
           "limit": { "context": 1048576, "output": 32768 },
         },
         // Writing model (README: Models, Writing model). Pick it per session.
         "gemma4-128k": {
           "name": "Gemma 4 31B (128K, writing)",
+          "interleaved": { "field": "reasoning" },
           "tool_call": true,
           "limit": { "context": 131072, "output": 32768 },
         },
@@ -86,6 +99,7 @@
       "options": {
         "baseURL": "http://127.0.0.1:8000/v1",
         "apiKey": "none",
+        "timeout": 3600000,
       },
       "models": {
         "qwen38-flash-next-iq2xs": {

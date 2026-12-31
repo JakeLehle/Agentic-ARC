@@ -24,6 +24,9 @@ repo is at, put it in the memory bank.
 4. Use what is already known. Don't rediscover it.
 5. If memory disagrees with reality, **reality wins**. Verify it, then save the new fact with `supersedes: <old id>`.
 
+For a question about past work that one search does not answer, or to file the lessons of a long session,
+launch the `memory-keeper` helper: it searches memory, notes and git history in its own context.
+
 ## When to save (`brain_save`, one fact per call)
 
 | Category | Examples |

@@ -7,14 +7,23 @@
 # Idempotent: anything already running is left alone.
 #
 #   start_ai_session.sh                      Ollama + kilo remote + VS Code
+#   start_ai_session.sh --slots 2            two projects at once (Qwen4, 256K each)
+#   start_ai_session.sh --restart --slots 2  the same when it is already running;
+#                                            stops the chats in progress
 #   start_ai_session.sh qwen3.8-128k         preload only this model
 #   start_ai_session.sh --headless           Ollama + kilo remote, no editor
 #   start_ai_session.sh --no-code            no VS Code
 #   start_ai_session.sh --no-remote          no kilo remote
+#   start_ai_session.sh --notify             text your phone at start and when ready
+#                                            (SCRIPTS/notify.sh --setup first)
+#   start_ai_session.sh --no-watch           no node watcher (SCRIPTS/node_watch.sh)
 #   start_ai_session.sh --status             report and exit
 #   start_ai_session.sh --stop               stop kilo remote and Ollama
 #   start_ai_session.sh --install-autostart  run automatically on GPU desktops
 #   start_ai_session.sh --remove-autostart   undo the above
+#
+# With one slot, a four-card node gets qwen4-1m and a two-card node qwen4-256k.
+# With more slots every chat gets its own 256K window (slots: in config.yaml).
 #
 # inference_backend in config.yaml picks the model server: ollama (default) or
 # colibri (SCRIPTS/install_colibri.sh first). --stop stops either.
@@ -30,6 +39,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
 # shellcheck source=lib_config.sh
 source "${SCRIPT_DIR}/lib_config.sh" || { echo "cannot source lib_config.sh" >&2; exit 1; }
+# shellcheck source=lib_slots.sh
+source "${SCRIPT_DIR}/lib_slots.sh" || { echo "cannot source lib_slots.sh" >&2; exit 1; }
 # shellcheck source=lib_colibri.sh
 source "${SCRIPT_DIR}/lib_colibri.sh" || { echo "cannot source lib_colibri.sh" >&2; exit 1; }
 
@@ -44,10 +55,15 @@ case "${BACKEND}" in
 esac
 
 MODEL_OVERRIDE=''
+SLOTS_ARG=''
+RESTART=false
 LAUNCH_CODE=true
 aa_is_true "$(aa_cfg launch_vscode true)" || LAUNCH_CODE=false
 LAUNCH_REMOTE=true
 aa_is_true "$(aa_cfg kilo_remote true)" || LAUNCH_REMOTE=false
+NOTIFY=false
+LAUNCH_WATCH=true
+aa_is_true "$(aa_cfg node_watch true)" || LAUNCH_WATCH=false
 MODE=start        # start | status | stop | autostart | install-autostart | remove-autostart
 
 while [[ $# -gt 0 ]]; do
@@ -55,25 +71,24 @@ while [[ $# -gt 0 ]]; do
         --no-code)           LAUNCH_CODE=false; shift ;;
         --no-remote)         LAUNCH_REMOTE=false; shift ;;
         --headless)          LAUNCH_CODE=false; shift ;;
+        --notify)            NOTIFY=true; shift ;;
+        --no-watch)          LAUNCH_WATCH=false; shift ;;
+        --slots)             SLOTS_ARG="${2:-missing}"; shift; [[ $# -gt 0 ]] && shift ;;
+        --slots=*)           SLOTS_ARG="${1#*=}"; shift ;;
+        --restart)           RESTART=true; shift ;;
         --status)            MODE=status; shift ;;
         --stop)              MODE=stop; shift ;;
         --autostart)         MODE=autostart; shift ;;
         --install-autostart) MODE=install-autostart; shift ;;
         --remove-autostart)  MODE=remove-autostart; shift ;;
-        -h|--help)           sed -n '3,24p' "$0"; exit 0 ;;
+        -h|--help)           sed -n '3,/^# All settings/p' "$0" | sed '$d'; exit 0 ;;
         -*)                  echo "unknown option: $1" >&2; exit 2 ;;
         *)                   MODEL_OVERRIDE="$1"; shift ;;
     esac
 done
 
-# Models to load at startup: a name on the command line, else the
-# preload_models list, else default_model.
-if [[ -n "${MODEL_OVERRIDE}" ]]; then
-    PRELOAD=("${MODEL_OVERRIDE}")
-elif [[ -v CFG_PRELOAD_MODELS_LIST[@] && ${#CFG_PRELOAD_MODELS_LIST[@]} -gt 0 ]]; then
-    PRELOAD=("${CFG_PRELOAD_MODELS_LIST[@]}")
-else
-    PRELOAD=("$(aa_cfg default_model 'qwen3-coder:latest')")
+if [[ -n "${SLOTS_ARG}" && ! "${SLOTS_ARG}" =~ ^[1-9][0-9]?$ ]]; then
+    echo "--slots needs a whole number from 1 to 99, e.g. --slots 2" >&2; exit 2
 fi
 
 PROJECT_ROOT="$(aa_cfg project_root "/work/${AA_USER}")"
@@ -85,9 +100,9 @@ OLLAMA_SCREEN="$(aa_cfg screen_session ollama)"
 TIMEOUT="$(aa_cfg startup_timeout 30)"
 OLLAMA_URL="$(aa_ollama_url)"
 CONDA_ENV="$(aa_cfg conda_env '')"
-CONDA_BASE="$(aa_cfg conda_base '')"
 KILO_SCREEN="$(aa_cfg kilo_screen_session kilo)"
 KILO_DIR="$(aa_cfg kilo_remote_dir "/work/${AA_USER}")"
+WATCH_SCREEN=arcwatch
 KILO_MIN_VERSION="7.4.2"     # first CLI whose remote sessions expose local models
 NODE_MIN_MAJOR=18            # most MCP servers, Playwright included, need this
 
@@ -96,10 +111,15 @@ KILO_CFG_DIR="${KILO_CONFIG_DIR:-$(aa_cfg kilo_config_dir "${XDG_CONFIG_HOME:-${
 # Superpowers' optional visual-companion logo ping (only if those skills are
 # installed); Kilo, VS Code and kilo remote all inherit this.
 export SUPERPOWERS_DISABLE_TELEMETRY=1
+# The kit's Kilo plugins call scripts of this repo (save_state.sh, notify.sh).
+AGENTIC_ARC_DIR="$(dirname "${SCRIPT_DIR}")"
+export AGENTIC_ARC_DIR
 
 AUTOSTART_DIR="${AA_HOME}/.config/autostart"
 AUTOSTART_FILE="${AUTOSTART_DIR}/agentic-arc.desktop"
 LOG_DIR="${AA_HOME}/.agentic-arc/logs"
+# What this node's Kilo should default to. Per host: home is shared by all nodes.
+KILO_ENV_FILE="${AA_HOME}/.agentic-arc/kilo-env.$(hostname -s).sh"
 
 
 # =============================================================================
@@ -138,42 +158,22 @@ ensure_module() {
 # Activate the configured conda environment, which provides the kilo CLI and a
 # modern Node. Everything launched afterwards — VS Code, kilo remote, and the
 # MCP servers they spawn — inherits this PATH.
-activate_conda() {
-    [[ -z "${CONDA_ENV}" ]] && return 0
-    [[ "${CONDA_DEFAULT_ENV:-}" == "${CONDA_ENV}" ]] && return 0
+activate_conda() { aa_activate_conda "${CONDA_ENV}"; }
 
-    local base="${CONDA_BASE}" candidate
-    if [[ -z "${base}" ]] && command -v conda &>/dev/null; then
-        base="$(conda info --base 2>/dev/null)"
-    fi
-    if [[ -z "${base}" && -n "${CONDA_EXE:-}" ]]; then
-        base="$(dirname "$(dirname "${CONDA_EXE}")")"
-    fi
-    if [[ -z "${base}" ]]; then
-        for candidate in "${AA_HOME}/miniconda3" "${AA_HOME}/miniforge3" \
-                         "${AA_HOME}/anaconda3" "/work/${AA_USER}/miniconda3" \
-                         "/work/${AA_USER}/miniforge3" "/work/${AA_USER}/anaconda3"; do
-            [[ -r "${candidate}/etc/profile.d/conda.sh" ]] && { base="${candidate}"; break; }
-        done
-    fi
-    if [[ -z "${base}" || ! -r "${base}/etc/profile.d/conda.sh" ]]; then
-        warn "cannot find conda — set conda_base in ${AA_CONFIG_FILE}"
-        return 1
-    fi
-
-    # conda's activation scripts reference unset variables; relax -u around them
-    set +u
-    # shellcheck disable=SC1091
-    source "${base}/etc/profile.d/conda.sh"
-    conda activate "${CONDA_ENV}"
-    local rc=$?
-    set -u
-    return "${rc}"
-}
+# 0 when node_watch.sh runs as the batch job itself (gpu_node.sbatch), outside screen.
+job_watcher() { pgrep -u "$(id -u)" -f '^[^ ]*bash [^ ]*/SCRIPTS/node_watch\.sh$' > /dev/null; }
 
 # 0 if version $1 >= version $2
 version_ge() {
     [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" == "$2" ]]
+}
+
+# Environment of the running kilo remote: the program inside its screen session.
+kilo_remote_env() {
+    local spid pid
+    spid="$(screen -ls 2>/dev/null | grep -v 'Dead ???' | sed -nE "s/^[[:space:]]+([0-9]+)\.${KILO_SCREEN}[[:space:]].*/\1/p" | head -1)"
+    [[ -n "${spid}" ]] || return 0
+    for pid in $(pgrep -P "${spid}"); do tr '\0' '\n' < "/proc/${pid}/environ" 2>/dev/null; done
 }
 
 has_gpu() {
@@ -195,7 +195,7 @@ report_agent_kit() {
     for s in "${kit_dir}"/skills/*/; do
         s="$(basename "${s}")"
         n_repo=$((n_repo + 1))
-        if [[ -d "${skills_dir}/${s}" ]] && diff -rq "${kit_dir}/skills/${s}" "${skills_dir}/${s}" &>/dev/null; then
+        if [[ -d "${skills_dir}/${s}" ]] && diff -rq -x __pycache__ "${kit_dir}/skills/${s}" "${skills_dir}/${s}" &>/dev/null; then
             n_ok=$((n_ok + 1))
         else
             stale+=("${s}")
@@ -210,16 +210,16 @@ report_agent_kit() {
     printf '  skills:    %s of %s current (%s)\n' "${n_ok}" "${n_repo}" "${skills_dir}"
     [[ ${#stale[@]} -gt 0 ]] && warn "missing or out of date: ${stale[*]} — re-run install_kilo_kit.sh"
 
-    # dev-loop helpers: the planner and reviewer agents, and the plugin unless it is off
+    # the helper agents, and the plugins that are on
     local f want=() old=()
     for f in "${kit_dir}"/agents/*.md; do [[ -f "${f}" ]] && want+=("agents/$(basename "${f}")"); done
-    aa_is_true "$(aa_cfg kilo_dev_loop true)" && want+=(plugin/dev-loop.ts)
+    for f in $(aa_kit_plugins); do want+=("plugin/${f}"); done
     for f in "${want[@]}"; do cmp -s "${kit_dir}/${f}" "${cfg_dir}/${f}" || old+=("${f}"); done
     if [[ ${#old[@]} -eq 0 ]]; then
-        printf '  dev loop:  planner, reviewer, reminder plugin %s\n' \
-            "$(aa_is_true "$(aa_cfg kilo_dev_loop true)" && echo on || echo off)"
+        printf '  helpers:   %s agents; plugins: %s\n' \
+            "$(ls "${kit_dir}"/agents/*.md | wc -l)" "$(aa_kit_plugins | sed 's/\.ts$//' | paste -sd, | sed 's/,/, /g')"
     else
-        warn "dev loop missing or out of date: ${old[*]} — re-run install_kilo_kit.sh"
+        warn "agents or plugins missing or out of date: ${old[*]} — re-run install_kilo_kit.sh"
     fi
 
     if [[ ! -f "${server}" ]]; then
@@ -282,14 +282,22 @@ if [[ "${MODE}" == autostart ]]; then
     fi
     LAUNCH_CODE=false
     aa_is_true "$(aa_cfg autostart_vscode true)" && LAUNCH_CODE=true
+    NOTIFY=true
+fi
+
+# Phone messages, once per job. A start that dies on the way says so.
+if [[ "${NOTIFY}" == true && ( "${MODE}" == start || "${MODE}" == autostart ) ]]; then
+    PHONE_READY=false
+    left="$(squeue -h -j "${SLURM_JOB_ID:-0}" -o '%L' 2>/dev/null)"
+    "${SCRIPT_DIR}/notify.sh" --once "up-${SLURM_JOB_ID:-$$}" \
+        "GPU node $(hostname -s) (${SLURM_JOB_PARTITION:-unknown partition}) started${left:+, ${left} left}. Starting the model server."
+    trap '[[ "${PHONE_READY}" == true ]] || "${SCRIPT_DIR}/notify.sh" "$(hostname -s): the model server did NOT start. Look at the log on the node."' EXIT
 fi
 
 
 # =============================================================================
 # environment
 # =============================================================================
-
-aa_export_ollama_env
 
 activate_conda || warn "could not activate conda env '${CONDA_ENV}'"
 
@@ -327,20 +335,81 @@ fi
 # stop
 # =============================================================================
 
-if [[ "${MODE}" == stop ]]; then
+stop_all() {
+    local name
     say "Stopping"
-    for name in "${KILO_SCREEN}" "${OLLAMA_SCREEN}"; do
+    for name in "${WATCH_SCREEN}" "${KILO_SCREEN}" "${OLLAMA_SCREEN}"; do
         if screen_running "${name}"; then
             screen -S "${name}" -X quit && ok "stopped screen session '${name}'"
         else
             printf '  %s: not running\n' "${name}"
         fi
     done
+    rm -f "${KILO_ENV_FILE}"
     # colibri too, whatever the backend setting: a server left over from an
     # earlier configuration would still hold GPU memory.
     col_init "${SCRIPT_DIR}"
     if col_select &>/dev/null; then col_stop; fi
+}
+
+if [[ "${MODE}" == stop ]]; then
+    stop_all
     exit 0
+fi
+
+if [[ "${RESTART}" == true && "${MODE}" == start ]]; then
+    stop_all
+    LAUNCH_CODE=false                       # an open editor stays as it is
+    for _ in $(seq 1 20); do aa_ollama_serving || break; sleep 1; done
+    if aa_ollama_serving; then
+        bad "Ollama still answers at ${OLLAMA_URL}, so it was not started by this script"
+        bad "stop it where it was started, then run this again"
+        exit 1
+    fi
+fi
+
+
+# =============================================================================
+# slots and model
+# =============================================================================
+
+PRELOAD=()
+KILO_MODEL=''
+if [[ "${BACKEND}" == ollama ]]; then
+    slots_resolve "${SLOTS_ARG}" "${MODEL_OVERRIDE}" || exit 1
+    if [[ -n "${SLOTS_ARG}" && -n "${SLOTS_RUNNING}" && "${SLOTS_ARG}" != "${SLOTS_RUNNING}" ]]; then
+        if [[ "${MODE}" == start ]]; then
+            bad "already running with ${SLOTS_RUNNING} slot(s), so --slots ${SLOTS_ARG} changes nothing"
+            bad "to switch (this stops the chats in progress; they can be reopened):"
+            bad "  $(basename "$0") --restart --slots ${SLOTS_ARG}${MODEL_OVERRIDE:+ ${MODEL_OVERRIDE}}"
+            exit 1
+        fi
+        slots_resolve '' "${MODEL_OVERRIDE}"
+    fi
+elif [[ -n "${SLOTS_ARG}" ]]; then
+    warn "--slots is for Ollama; colibri uses colibri_kv_slots in config.yaml"
+fi
+aa_export_ollama_env
+
+# New Kilo sessions on this node default to the model loaded here, and wait long
+# enough for it (slots_kilo_config). This is passed
+# through the environment, not written to kilo.jsonc, because every node shares
+# that file and another node may run a different model. It wins over the "model"
+# lines in kilo.jsonc and in a project; a model picked in the app still wins.
+if [[ -n "${KILO_MODEL}" ]]; then
+    # A value of our own, inherited from an earlier start, is replaced.
+    ours='^\{"model":"ollama/[^"]+","small_model":"ollama/[^"]+"(,"provider":\{"ollama":\{"options":\{"timeout":[0-9]+\}.*)?\}$'
+    if [[ -n "${KILO_CONFIG_CONTENT:-}" && ! "${KILO_CONFIG_CONTENT}" =~ ${ours} ]]; then
+        warn "KILO_CONFIG_CONTENT is already set; leaving Kilo's default model to it"
+    elif ! slots_kilo_ready "${KILO_MODEL}" "${KILO_CFG_DIR}"; then
+        unset KILO_CONFIG_CONTENT
+        warn "${KILO_MODEL} is not in Kilo's config, so it cannot be the default there"
+        warn "add it with: ${SCRIPT_DIR}/install_kilo_kit.sh --models"
+    else
+        KILO_CONFIG_CONTENT="$(slots_kilo_config "${KILO_CFG_DIR}")"
+        export KILO_CONFIG_CONTENT
+        KILO_DEFAULT_SET=true
+    fi
 fi
 
 
@@ -364,6 +433,13 @@ if [[ -n "${gpus}" ]]; then
 else
     bad "nvidia-smi returned nothing — no GPU in this allocation"
     warn "relaunch the session on a GPU partition"
+fi
+if [[ "${BACKEND}" == ollama ]]; then
+    printf '  slots:     %s  (%s; %s GiB of GPU memory)\n' "${SLOTS}" "${PRELOAD[*]}" "${GPU_GIB}"
+    if [[ "${GPU_GIB}" -gt 0 && "${GPU_GIB}" -lt 40 && "${PRELOAD[0]}" == qwen4-* ]]; then
+        warn "Qwen4 needs about 34 GiB: part of it will run on the CPU here, slowly"
+        warn "use gpu2v100, or a smaller model: $(basename "$0") qwen3.8-128k"
+    fi
 fi
 
 [[ -n "${CONDA_ENV}" ]] && printf '  conda:     %s\n' "${CONDA_DEFAULT_ENV:-not active}"
@@ -454,6 +530,8 @@ else
         entry="${entry%% (from environment)}"
         env_exports+="export ${entry%%=*}='${entry#*=}'"$'\n'
     done
+    # Kept in the server's environment, so a later run knows what this one chose.
+    [[ -n "${KILO_MODEL}" ]] && env_exports+="export AGENTIC_ARC_MODEL='${KILO_MODEL}'"$'\n'
 
     if [[ -n "${OLLAMA_BIN}" ]]; then
         screen -dmS "${OLLAMA_SCREEN}" bash -c "
@@ -568,7 +646,12 @@ fi                                           # ---- end of the Ollama-only block
 if [[ "${MODE}" == status ]]; then
     if [[ "${BACKEND}" == ollama ]]; then
         say "Loaded models"
-        ollama ps 2>/dev/null | sed 's/^/  /' || warn "ollama ps unavailable"
+        ps_out="$(ollama ps 2>/dev/null)"
+        if [[ -n "${ps_out}" ]]; then printf '  %s\n' "${ps_out//$'\n'/$'\n'  }"; else warn "ollama ps unavailable"; fi
+        if [[ "$(grep -c . <<< "${ps_out}")" -gt 2 ]]; then
+            warn "more than one model is loaded; they compete for GPU memory"
+            warn "pick the same model in every chat: ollama/${PRELOAD[0]}"
+        fi
     fi
     say "Kilo remote"
     if screen_running "${KILO_SCREEN}"; then
@@ -576,6 +659,13 @@ if [[ "${MODE}" == status ]]; then
     else
         warn "not running — --status only reports; start it with:"
         warn "  $(basename "$0") --headless    (keeps Ollama, skips VS Code)"
+    fi
+    if [[ "${LAUNCH_WATCH}" == true ]]; then
+        say "Node watcher"
+        if screen_running "${WATCH_SCREEN}"; then ok "running (screen session '${WATCH_SCREEN}')"
+        elif job_watcher; then ok "running (as the job itself, gpu_node.sbatch)"
+        else warn "not running; the next start_ai_session.sh starts it"; fi
+        "${SCRIPT_DIR}/queue_work.sh" list
     fi
     exit 0
 fi
@@ -624,7 +714,8 @@ if [[ "${BACKEND}" == ollama ]] && aa_is_true "$(aa_cfg preload_model true)"; th
         bad "then: $(basename "$0") --stop, and start again"
     elif grep -q 'CPU' <<< "${ps_out}"; then
         warn "part of a model is on the CPU — weights + KV cache did not fit the card"
-        warn "use a shorter-context variant or a partition with more GPUs"
+        warn "it will crawl: use fewer slots, a shorter window or a partition with more GPUs, e.g."
+        warn "  $(basename "$0") --restart --slots ${SLOTS} $(aa_cfg auto_model qwen4-256k)"
     fi
 fi
 
@@ -639,6 +730,11 @@ if [[ "${LAUNCH_REMOTE}" == true ]]; then
     say "Kilo remote"
     if screen_running "${KILO_SCREEN}"; then
         ok "already running (screen session '${KILO_SCREEN}')"
+        if [[ "${KILO_DEFAULT_SET:-}" == true ]] \
+           && ! grep -qxF "KILO_CONFIG_CONTENT=${KILO_CONFIG_CONTENT}" <<< "$(kilo_remote_env)"; then
+            warn "it was started with other model settings than this script now uses."
+            warn "apply them with: $(basename "$0") --restart  (stops the chats in progress)"
+        fi
     elif [[ -z "${KILO_BIN}" ]]; then
         bad "kilo CLI not found — cannot start remote mode"
     elif [[ ! -d "${KILO_DIR}" ]]; then
@@ -647,16 +743,55 @@ if [[ "${LAUNCH_REMOTE}" == true ]]; then
         # Plain bash -c, not a login shell: the PATH captured here already has
         # the conda env, and a login profile could reorder it. Passing PATH
         # keeps the modern Node first for any MCP servers kilo spawns.
-        screen -dmS "${KILO_SCREEN}" bash -c \
-            "export PATH='${PATH}'; cd '${KILO_DIR}' && exec '${KILO_BIN}' remote"
-        sleep 5
+        # Its error messages are kept: the screen closes with the process.
+        mkdir -p "${LOG_DIR}"
+        KILO_LOG="${LOG_DIR}/kilo-remote-$(hostname -s).log"
+        for attempt in 1 2 3; do
+            : > "${KILO_LOG}"
+            screen -dmS "${KILO_SCREEN}" bash -c \
+                "export PATH='${PATH}' KILO_CONFIG_CONTENT='${KILO_CONFIG_CONTENT:-}'; cd '${KILO_DIR}' && exec '${KILO_BIN}' remote 2> >(tee '${KILO_LOG}' >&2)"
+            # The login check needs the internet, so a refusal can take a while.
+            for _ in $(seq 1 10); do sleep 1; screen_running "${KILO_SCREEN}" || break; done
+            screen_running "${KILO_SCREEN}" && break
+            # A login or config problem does not go away by itself.
+            grep -qE 'auth login|not valid JSON' "${KILO_LOG}" && break
+            [[ ${attempt} -lt 3 ]] && { warn "it stopped at once; trying again"; sleep 5; }
+        done
         if screen_running "${KILO_SCREEN}"; then
             ok "running from ${KILO_DIR} (screen session '${KILO_SCREEN}')"
         else
-            bad "kilo remote exited straight away"
-            bad "run it by hand to see why: cd ${KILO_DIR} && kilo remote"
+            bad "kilo remote stops at once, so the phone cannot reach this node. It says:"
+            sed 's/\x1b\[[0-9;]*m//g' "${KILO_LOG}" | grep -v '^[[:space:]]*$' | cut -c1-200 | head -8 | sed 's/^/        /'
+            case "$(< "${KILO_LOG}")" in
+                *"auth login"*)     bad "log in again: kilo auth login   then: $(basename "$0") --headless" ;;
+                *"failed to verify"*) bad "it could not reach api.kilo.ai. Wait a minute, then: $(basename "$0") --headless" ;;
+                *"Failed query"*|*"database is locked"*)
+                    bad "the chat database is in use, often by Kilo on another node: stop it there"
+                    bad "($(basename "$0") --stop), then here: $(basename "$0") --headless" ;;
+                *)                  bad "the whole message: ${KILO_LOG}" ;;
+            esac
         fi
     fi
+fi
+
+
+# =============================================================================
+# Saves every project and tells your phone an hour before the end, warns about idle
+# GPUs, runs queued work.
+if [[ "${LAUNCH_WATCH}" == true && -n "${SLURM_JOB_ID:-}" ]]; then
+    say "Node watcher"
+    if screen_running "${WATCH_SCREEN}"; then
+        ok "already running (screen session '${WATCH_SCREEN}')"
+    elif job_watcher; then
+        ok "already running (as the job itself, gpu_node.sbatch)"
+    else
+        screen -dmS "${WATCH_SCREEN}" bash -c "export PATH='${PATH}'; exec '${SCRIPT_DIR}/node_watch.sh'"
+        sleep 1
+        if screen_running "${WATCH_SCREEN}"; then ok "running (screen session '${WATCH_SCREEN}')"
+        else warn "it did not stay up; run it by hand to see why: ${SCRIPT_DIR}/node_watch.sh"; fi
+    fi
+    [[ -f "${AA_HOME}/.agentic-arc/notify.conf" ]] \
+        || printf '  no phone messages yet: %s --setup\n' "${SCRIPT_DIR}/notify.sh"
 fi
 
 
@@ -686,7 +821,25 @@ if [[ "${BACKEND}" == colibri ]]; then
     PICK="a colibri/ model"
 else
     SERVED="Ollama is at ${OLLAMA_URL} — use the IPv4 literal, not \"localhost\"."
-    PICK="an ollama/ model"
+    PICK="${KILO_MODEL:+ollama/${KILO_MODEL}}"
+    PICK="${PICK:-an ollama/ model}"
+fi
+if [[ "${KILO_DEFAULT_SET:-}" == true ]]; then
+    mkdir -p "$(dirname "${KILO_ENV_FILE}")"
+    printf "export KILO_CONFIG_CONTENT='%s'\nexport AGENTIC_ARC_MODEL='%s'\nexport AGENTIC_ARC_DIR='%s'\n" \
+        "${KILO_CONFIG_CONTENT}" "${KILO_MODEL}" "${AGENTIC_ARC_DIR}" > "${KILO_ENV_FILE}"
+fi
+if [[ "${NOTIFY}" == true ]]; then
+    PHONE_READY=true
+    remote="Kilo remote is NOT running."
+    screen_running "${KILO_SCREEN}" && remote="Open the Kilo app and pick this machine."
+    [[ "${LAUNCH_REMOTE}" == true ]] || remote=''
+    # Say "ready" only when the model is in memory.
+    if [[ "${BACKEND}" == ollama ]] && ! grep -q "^${PRELOAD[0]}[: ]" <<< "$(ollama ps 2>/dev/null)"; then
+        "${SCRIPT_DIR}/notify.sh" "$(hostname -s): the server is up but ${PRELOAD[0]} did NOT load. ${remote}"
+    else
+        "${SCRIPT_DIR}/notify.sh" --once "ready-${SLURM_JOB_ID:-$$}" "$(hostname -s) is ready with ${PICK}. ${remote}"
+    fi
 fi
 cat << EOF
 
@@ -697,18 +850,30 @@ cat << EOF
       new session -> pick this machine, not Cloud Agent -> a folder under
       ${KILO_DIR} -> ${PICK}
 
+$(if [[ "${BACKEND}" == ollama ]]; then
+    if [[ "${SLOTS}" -eq 1 ]]; then
+        printf '  Projects at once: 1. A second busy chat waits for the first. For two:\n'
+        printf '      start_ai_session.sh --restart --slots 2\n'
+    else
+        printf '  Projects at once: %s, each with its own context window.\n' "${SLOTS}"
+    fi
+    if [[ "${KILO_DEFAULT_SET:-}" == true ]]; then
+        printf '  Every chat and helper runs on %s here, whatever model it names.\n' "${KILO_MODEL}"
+        printf '  To use another one:  start_ai_session.sh --restart <model>'
+    fi
+fi)
+
   From VS Code: type /remote in the Kilo panel to mirror that session too.
 
   First session in a project: ask the agent to run its project-onboarding
   skill (AGENTS.md, TASKS.md, memory-bank/, .kilo/kilo.jsonc).
 
-  Before your walltime expires:
-      - ask the agent to run its session-handoff skill (progress log,
-        TASKS.md, commit, long-term memory)
-      - push your work
+  One hour before the end every chat is asked to save (session-handoff), and the
+  state of each project goes to ~/.agentic-arc/saves/. Pushing is up to you.
 
   Handy:
       start_ai_session.sh --status
+      source ~/.agentic-arc/kilo-env.$(hostname -s).sh   (before running kilo by hand)
       screen -r ${KILO_SCREEN}        screen -r ${OLLAMA_SCREEN}
       ollama ps
       squeue -h -j \$SLURM_JOB_ID -o %L

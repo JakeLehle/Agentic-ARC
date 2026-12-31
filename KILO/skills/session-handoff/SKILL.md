@@ -1,6 +1,6 @@
 ---
 name: session-handoff
-description: Close out a working session so the next one (possibly on another node, after the allocation ends) resumes in minutes. Use when a task is done, when the user says they are wrapping up or stepping away, and ALWAYS when SLURM walltime remaining is under ~20 minutes. Updates TASKS.md, memory-bank/progress.md and decisions.md, commits, and logs to brain.
+description: Close out a working session so the next one (possibly on another node, after the allocation ends) resumes in minutes. Use when a task is done, when the user says they are wrapping up or stepping away, and ALWAYS one hour before the SLURM job ends or when a [walltime] message arrives. Updates TASKS.md, memory-bank/progress.md and decisions.md, commits, and logs to brain.
 ---
 
 # Session handoff
@@ -14,7 +14,13 @@ node gets preempted. The repo and `brain` are the only things that survive.
 squeue -h -j "$SLURM_JOB_ID" -o %L      # e.g. 1:12:05 remaining
 ```
 
-If it shows **< 20 min**, stop starting new work and do this handoff now.
+At **one hour left**, do this handoff in full before anything else, even in the middle of a task. A plugin
+sends a `[walltime]` message at that point; don't rely on it. Afterwards you may go on in small steps,
+committing each; repeat steps 2 and 5 for them, and start nothing in the last 15 minutes.
+
+`save_state.sh` (Agentic-ARC/SCRIPTS) has then already recorded the files, uncommitted ones included, in
+`~/.agentic-arc/saves/<project>-*/latest/STATE.md`. That is the safety net, not the write-up: it does not
+know why things were done.
 
 ## Steps
 
